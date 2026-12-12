@@ -78,6 +78,10 @@ int g_loadStartFlat = 1;   // LOADSTART (config / live LoadingStartFlat), see Lo
 // re-made the 5150x4280 shared frame textures. The game-start load is covered without it: 3D starting puts the picture on
 // the 16:9 screen until the detector sees gameplay (LoadingStartFlat). 1 = the PR #3 behaviour.
 int g_loadDetectInPlay = 0;
+// 0.10.57 (user: "clean on the initial load, then never turn that feature on again once the game started"): once the first
+// load is over (gameplay seen and the window in the eye shape) the whole loading flow is off for the rest of the session -
+// no UI-cover readings, no window hold, no 16:9 crop. Later loads look as in 0.10.51. LoadingDetectInPlay = 1 keeps it on.
+std::atomic<bool> g_loadDone{false};
 int g_loadAsScreen = 1; float g_loadCover = 0.85f;   // LOADSCREEN (config LoadingAsScreen / LoadingCover)
 int g_loadBand = 2;          // LOADSCREEN (config LoadingBand): a near-square loading picture shows only its 16:9 band (1, default: JJ 2026-12-12 "contain the loading screen within a 16:9 window with black all around it") or whole (0)
 // LOADHOLD: the window keeps its 16:9 shape while a loading screen is up (hags8, JJ: the switch to the square eye size
@@ -108,6 +112,7 @@ bool PortraitSceneNow() {
     return true;
 }
 bool LoadingHoldsWindow() {
+    if (g_loadDone.load(std::memory_order_relaxed)) return false;   // 0.10.57: first load over
     if (g_loadAsScreen && g_loadKeep) {
         static ULONGLONG last = 0, from = 0; static bool said = false, seen = false; static uint64_t readsAt = 0;
         const ULONGLONG now = GetTickCount64();
@@ -677,6 +682,8 @@ bool g_forceFlatFrame = false;   // this Present: show d12Frame (game picture wi
 // No window hold (both hags9 hangs had it), and no flat / 3D alternation: one switch to 3D, once.
 // (g_loadStartFlat: defined with the other LOADSCREEN globals)
 bool LoadingFlatNow(ID3D11DeviceContext* ctx, ID3D11Texture2D* ui) {
+    if (g_loadDone.load(std::memory_order_relaxed)) return false;   // 0.10.57: first load over - nothing measured, nothing held
+    static bool s_firstLoadOver = false;   // 0.10.57: the 3D start's flat screen has ended once
     const float c = ui ? cover::Measure(ctx, ui) : -1.0f;   // no UI layer this frame = no reading (hags9: a 0 here released the window hold too early)
     {   static ULONGLONG lastCall = 0, armedAt = 0; static bool readSinceArm = false;
         const ULONGLONG now = GetTickCount64();
@@ -687,9 +694,9 @@ bool LoadingFlatNow(ID3D11DeviceContext* ctx, ID3D11Texture2D* ui) {
         lastCall = now;
         if (c >= 0) readSinceArm = true;
         if (armedAt && g_loadState && !readSinceArm && now - armedAt > 3000) {
-            g_loadState = false; armedAt = 0; LOGI("loading screen: no UI readings for 3 s after 3D started -> 3D");
+            g_loadState = false; armedAt = 0; s_firstLoadOver = true; LOGI("loading screen: no UI readings for 3 s after 3D started -> 3D");
         }
-        if (armedAt && !g_loadState) { LOGI("loading screen: gameplay %.1f s after 3D started -> 3D", double(now - armedAt) / 1000.0); armedAt = 0; }
+        if (armedAt && !g_loadState) { LOGI("loading screen: gameplay %.1f s after 3D started -> 3D", double(now - armedAt) / 1000.0); armedAt = 0; s_firstLoadOver = true; }
     }
     if (PortraitSceneNow()) return false;   // 0.10.55: not a loading screen
     if (LoadingScreenNow(c) && g_loadAsScreen) { s_loadFrames++; return true; }
@@ -705,6 +712,8 @@ bool LoadingFlatNow(ID3D11DeviceContext* ctx, ID3D11Texture2D* ui) {
         return true;
     }
     if (s_shapeWaitFrom) { LOGI("loading screen: window has the eye shape (%s) -> 3D", RenderResShapeReady() ? "ready" : "5 s timeout"); s_shapeWaitFrom = 0; }
+    if (s_firstLoadOver && !g_loadState && !g_loadDetectInPlay && !g_loadDone.exchange(true))
+        LOGI("loading screen: first load over - the loading flow is off for the rest of this session (LoadingDetectInPlay 0)");
     return false;
 }
 
@@ -1689,7 +1698,7 @@ flatScreen:
                 // LOADBAND2 (JJ 2026-12-12: "fine at the start, then pops out to a larger square window, then crops in to 16:9"): the
                 // frames between the title and the first 3D frame (window already square) went out whole. 2 = every flat
                 // picture taller than 16:9 (only a reshaped 3D window makes one), 1 = forced loading frames only, 0 = off.
-                if (!portrait && (forced ? g_loadBand >= 1 : (g_loadBand >= 2 && !mono && g_config.activeMode != Config::Flat)) && bd.Height > bd.Width * 9 / 16) { const float band = float(bd.Width) * 9.0f / 16.0f / float(bd.Height); v0 = 0.5f - 0.5f * band; v1 = 0.5f + 0.5f * band; }
+                if (!portrait && !g_loadDone.load(std::memory_order_relaxed) && (forced ? g_loadBand >= 1 : (g_loadBand >= 2 && !mono && g_config.activeMode != Config::Flat)) && bd.Height > bd.Width * 9 / 16) { const float band = float(bd.Width) * 9.0f / 16.0f / float(bd.Height); v0 = 0.5f - 0.5f * band; v1 = 0.5f + 0.5f * band; }
                 g_meta[slot].v0 = v0; g_meta[slot].v1 = v1;
             }
             g_meta[slot].hud = hasHud;

@@ -1415,3 +1415,11 @@ textures (generations 6, 8, 10 ... in the log) - needless VRAM churn. Now the UI
 screen; it starts one during play only with LoadingDetectInPlay = 1 (Tests page; the PR #3 behaviour). The game-start load
 keeps the PR's flow (LoadingStartFlat + LoadingKeepWindow). A load later in play (fast travel) shows as in 0.10.51 unless
 the switch is on. Not yet tried in the headset.
+
+## 0.10.57 (2026-12-12): the loading flow runs for the first load only
+User: "fine if the loading was clean on initial load, then never turned on that feature again once the game started" (and:
+rather odd-looking loading than any risk during play). After the first load is over (LoadingStartFlat saw gameplay, or no UI
+readings for 3 s, and the window has the eye shape) g_loadDone is set and, for the rest of the session: LoadingFlatNow
+returns at once (no UI-cover measurement), LoadingHoldsWindow never holds the window, and no flat picture is cropped to its
+16:9 band. Log line: "loading screen: first load over - the loading flow is off for the rest of this session". Later loads
+(fast travel) look as in 0.10.51. LoadingDetectInPlay = 1 keeps the whole flow on all session (PR #3 behaviour).

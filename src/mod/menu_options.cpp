@@ -326,7 +326,7 @@ void Register() {
     o.AddInt(T, "LoadingAsScreen", "Loading screens on a 16:9 screen", &g_loadAsScreen, 0, 1, 1,
         "1 = loading pictures are shown on a flat 16:9 screen in the room, black around it. 0 = as the game draws them.");
     o.AddInt(T, "LoadingDetectInPlay", "  also detect loading screens during play", &g_loadDetectInPlay, 0, 1, 1,
-        "1 = a picture mostly covered by UI during play is taken for a loading screen (16:9 screen). Menus such as the\nmap or inventory set it off too. 0 = only when 3D starts (the game's first load), as recommended.");
+        "1 = the loading flow stays on all session: a picture mostly covered by UI is taken for a loading screen (menus such\nas the map set it off too). 0 = only the game's first load; after it the loading flow is off (recommended).");
     o.AddInt(T, "LoadingStartFlat", "  3D starts on the 16:9 screen until gameplay", &g_loadStartFlat, 0, 1, 1,
         "1 = when 3D starts (also in the middle of a load) the picture stays on the 16:9 screen until the\nloading screen is gone. 0 = 3D at once (the loading picture can pop into a square for a moment).");
     o.AddInt(T, "LoadingBand", "  square loading picture: 16:9 middle only", &g_loadBand, 0, 2, 1,
