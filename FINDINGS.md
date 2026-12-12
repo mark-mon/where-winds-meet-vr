@@ -1403,3 +1403,15 @@ there) and the game draws no scene behind that menu -> black. Fix (xr_runtime.cp
 D12SceneOtherCamera() (CameraLockedFlat) is true the loading state is cancelled, the detector does not run, the frame is not
 forced and not cropped - the 0.10.51 behaviour for these scenes. Loading screens keep the PR's flow. No switch: it restores
 the old behaviour. Not yet tried in the headset.
+
+## 0.10.56 (2026-12-12): loading screens only detected when 3D starts (LoadingDetectInPlay, default 0)
+User: "the loading detector should only fire once, when loading the game". The same log as 0.10.55: besides the game-start
+load (06:37:10-21, entered by LoadingStartFlat when 3D started, not by the UI-cover detector) the detector started a
+"loading screen" 8 times during play (06:37:23, 06:38:28, 06:40:39, 06:40:57, 06:43:17, 06:50:20 + the 'develop your
+character' ones). None was a load: the player's position stayed the same before and after, and the world kept being drawn
+(scene check: 460-620 matrices of the tracked camera). They were game menus. The world is drawn during the real load too
+(212-475 matrices), so "world drawn" does not separate them. Each false start also re-made the 5150x4280 shared frame
+textures (generations 6, 8, 10 ... in the log) - needless VRAM churn. Now the UI-cover reading only ENDS a loading
+screen; it starts one during play only with LoadingDetectInPlay = 1 (Tests page; the PR #3 behaviour). The game-start load
+keeps the PR's flow (LoadingStartFlat + LoadingKeepWindow). A load later in play (fast travel) shows as in 0.10.51 unless
+the switch is on. Not yet tried in the headset.

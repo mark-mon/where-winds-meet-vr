@@ -72,6 +72,12 @@ int g_xrNewOnly = 0;   // 0.10.52: default 0 (PR #3 had 1; tried on Virtual Desk
 HANDLE g_newFrameEvt = CreateEventW(nullptr, FALSE, FALSE, nullptr);   // VDFPS: set at every publish
 int g_winInEyes = 1;         // WINDOWEYES (config / live.txt Window3DInEyes): 3D screen drawn into the eyes (1) or per-eye quad layers (0)
 int g_loadStartFlat = 1;   // LOADSTART (config / live LoadingStartFlat), see LoadingFlatNow
+// 0.10.56 (config / live LoadingDetectInPlay, default 0): the UI-cover detector may also START a loading screen during play.
+// The user's log (0.10.53, 06:36-06:55) had 8 such starts and none was a load: the player's position stayed put and the
+// world was drawn on (map / inventory / Esc menus, a banner after the first load, 'develop your character'); each one also
+// re-made the 5150x4280 shared frame textures. The game-start load is covered without it: 3D starting puts the picture on
+// the 16:9 screen until the detector sees gameplay (LoadingStartFlat). 1 = the PR #3 behaviour.
+int g_loadDetectInPlay = 0;
 int g_loadAsScreen = 1; float g_loadCover = 0.85f;   // LOADSCREEN (config LoadingAsScreen / LoadingCover)
 int g_loadBand = 2;          // LOADSCREEN (config LoadingBand): a near-square loading picture shows only its 16:9 band (1, default: JJ 2026-12-12 "contain the loading screen within a 16:9 window with black all around it") or whole (0)
 // LOADHOLD: the window keeps its 16:9 shape while a loading screen is up (hags8, JJ: the switch to the square eye size
@@ -657,7 +663,7 @@ bool LoadingScreenNow(float c) {
     if (g_loadState && c >= 0) { static float said = -1; if (fabsf(c - said) > 0.05f) { said = c; LOGI("loading screen: cover %.0f %%", c * 100.0f); } }
     if (c >= 0) { s_coverOk++; g_coverReadings++; if (c > s_coverMax) s_coverMax = c; g_uiCover = c; if (!g_coverSeen.exchange(true) && c < g_loadCover) s_shapeWaitFrom = GetTickCount64(); }
     if (c >= g_loadCover) { above++; below = 0; } else if (c >= 0 && c < g_loadExitCover) { below++; above = 0; }
-    if (!g_loadState && above >= 3) { g_loadState = true; g_loadHold = true; s_loadEnter++; LOGI("loading screen: UI covers %.0f %% of the picture -> flat 16:9 screen (window shape held)", c * 100.0f); }
+    if (!g_loadState && above >= 3 && g_loadDetectInPlay) { g_loadState = true; g_loadHold = true; s_loadEnter++; LOGI("loading screen: UI covers %.0f %% of the picture -> flat 16:9 screen (window shape held)", c * 100.0f); }
     else if (g_loadState && below >= (g_loadExitN < 1 ? 1 : g_loadExitN)) { g_loadState = false; g_loadHold = false; s_shapeWaitFrom = GetTickCount64(); LOGI("loading screen: UI cover %.0f %% -> back to 3D once the window has the eye shape", c * 100.0f); }
     return g_loadState;
 }

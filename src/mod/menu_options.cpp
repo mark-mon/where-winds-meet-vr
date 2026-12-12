@@ -65,7 +65,7 @@ int g_menuShots = 0;   // 1 = requested, 2 = running (Debug page: pictures of al
 extern int g_camPosField, g_fixCamPos, g_patchPos, g_stereoGroups, g_histSwap, g_relPure, g_skipShadow, g_patchEarly, g_afr;
 extern float g_stereoUnits, g_cullMargin;
 extern int g_matchAspect;
-extern int g_winFill, g_flatRestore, g_afrEyes;   // render_res.cpp, wwm_head.cpp (0.10.52)
+extern int g_winFill, g_flatRestore, g_afrEyes, g_loadDetectInPlay;   // render_res.cpp, wwm_head.cpp (0.10.52)
 extern int g_loadKeep, g_loadExitN; extern float g_loadExitCover; extern int g_xrNewOnly, g_loadStartFlat, g_loadAsScreen, g_loadHoldOn, g_loadBand; extern int g_win3d, g_winLean, g_winGameView, g_winInEyes, g_screenInEyes; extern float g_winDist, g_winWidth, g_winRes;   // wwm_head.cpp, xr_runtime.cpp
 extern int g_d12History; extern int g_camLockFlat; extern int g_flatCombo;
 extern std::atomic<bool> g_dumpKey;
@@ -325,6 +325,8 @@ void Register() {
         "1 = a frame goes to the headset only when the game has drawn a new one: the Virtual Desktop\noverlay shows the game's real frame rate. 0 = every headset refresh (the overlay shows ~90).");
     o.AddInt(T, "LoadingAsScreen", "Loading screens on a 16:9 screen", &g_loadAsScreen, 0, 1, 1,
         "1 = loading pictures are shown on a flat 16:9 screen in the room, black around it. 0 = as the game draws them.");
+    o.AddInt(T, "LoadingDetectInPlay", "  also detect loading screens during play", &g_loadDetectInPlay, 0, 1, 1,
+        "1 = a picture mostly covered by UI during play is taken for a loading screen (16:9 screen). Menus such as the\nmap or inventory set it off too. 0 = only when 3D starts (the game's first load), as recommended.");
     o.AddInt(T, "LoadingStartFlat", "  3D starts on the 16:9 screen until gameplay", &g_loadStartFlat, 0, 1, 1,
         "1 = when 3D starts (also in the middle of a load) the picture stays on the 16:9 screen until the\nloading screen is gone. 0 = 3D at once (the loading picture can pop into a square for a moment).");
     o.AddInt(T, "LoadingBand", "  square loading picture: 16:9 middle only", &g_loadBand, 0, 2, 1,

@@ -365,6 +365,7 @@ bool LoadConfigPath(const std::wstring& path, bool createDefault) {
             else LOGW("config.txt line %d: RenderMode '%s' not recognised (use Flat, Native or AFR)", lineNo, val.c_str());
         }
         else if (EqNoCase(key, "LoadingStartFlat")) { extern int g_loadStartFlat; g_loadStartFlat = bv ? 1 : 0; }   // LOADSTART: 3D starts on the flat 16:9 screen until gameplay shows
+        else if (EqNoCase(key, "LoadingDetectInPlay")) { extern int g_loadDetectInPlay; g_loadDetectInPlay = bv ? 1 : 0; }   // 0.10.56
         else if (EqNoCase(key, "LoadingAsScreen"))  { extern int g_loadAsScreen; g_loadAsScreen = bv ? 1 : 0; }   // LOADSCREEN: loading screen on the flat 16:9 screen
         else if (EqNoCase(key, "LoadingExitReadings")) { extern int g_loadExitN; g_loadExitN = iv < 1 ? 1 : (iv > 30 ? 30 : iv); }   // QUICKEXIT
         else if (EqNoCase(key, "LoadingExitCover")) { extern float g_loadExitCover; g_loadExitCover = fv < 0.05f ? 0.05f : (fv > 0.84f ? 0.84f : fv); }   // QUICKEXIT
