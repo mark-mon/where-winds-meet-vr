@@ -20,6 +20,7 @@
 #include "render_res.h"
 namespace so6vr {
 int g_matchAspect = 1;   // config MatchWindowAspect
+extern int g_win3d;   // wwm_head.cpp: big 3D screen (0.10.52: the field-of-view filter only runs with it)
 HWND g_gameWnd = nullptr; // the window of the game's swapchain (d3d_hooks.cpp)
 bool HeadPeekPositions(const float* in, float g[3], float h[3]);
 extern int g_posDiag;
@@ -212,7 +213,12 @@ void __fastcall hk_BuildProj(void* cam, int w, int h, float l, float r, float d,
         if (s.projs <= 3) LOGI("cam BuildProj %p (vt rva %llx) %dx%d angles L %.2f R %.2f D %.2f U %.2f deg near %.3f far %.1f", cam, (unsigned long long)(s.vt - g_base),
                                w, h, l * 57.2958f, r * 57.2958f, d * 57.2958f, u * 57.2958f, n, f);
     }
-    if (c == g_mainP) {
+    if (c == g_mainP && !g_win3d && HeadTrackedMode()) {   // 0.10.52: without the big 3D screen exactly as 0.10.51
+        g_gameVFovDeg.store((d + u) * 57.29578f, std::memory_order_relaxed);   // what the game asked for (zoom while aiming?), before the headset's frustum replaces it
+        HeadApplyProjection(l, r, d, u);
+        if (!HeadTitleNow()) { const float ang[4] = { l, r, d, u }; RenderResOnProjection(w, h, ang); }   // (title: keep the size, its frustum is the game's own)
+        g_pProj.w = w; g_pProj.h = h; g_pProj.a[0] = l; g_pProj.a[1] = r; g_pProj.a[2] = d; g_pProj.a[3] = u; g_pProj.n = n; g_pProj.f = f; g_pProj.ok = true;
+    } else if (c == g_mainP && g_win3d) {   // big 3D screen only (PR #3)
         // GAMEFOVLATCH (hags16): the game passes the camera's STORED frustum back in on the frames it does not set a new
         // one, i.e. our last headset frustum (hags15 log: 65 -> 78 -> 93 -> 111 -> 132 deg, the 3D screen zoomed in a loop).
         // The game's own angle is an input that is NOT our last output; keep the last such one.

@@ -373,6 +373,9 @@ bool LoadConfigPath(const std::wstring& path, bool createDefault) {
         else if (EqNoCase(key, "LoadingBand"))      { extern int g_loadBand; g_loadBand = iv < 0 ? 0 : (iv > 2 ? 2 : iv); }   // LOADSCREEN: square loading picture cropped to 16:9 (1) or whole (0)
         else if (EqNoCase(key, "LoadingCover"))     { extern float g_loadCover; g_loadCover = fv < 0.3f ? 0.3f : (fv > 1.0f ? 1.0f : fv); }
         else if (EqNoCase(key, "XrNewFramesOnly"))  { extern int g_xrNewOnly; g_xrNewOnly = bv ? 1 : 0; }   // VDFPS: headset frames only for new game pictures
+        else if (EqNoCase(key, "WindowFillScreen")) { extern int g_winFill; g_winFill = bv ? 1 : 0; }   // 0.10.52
+        else if (EqNoCase(key, "FlatWindowRestore")) { extern int g_flatRestore; g_flatRestore = bv ? 1 : 0; }   // 0.10.52
+        else if (EqNoCase(key, "AfrEyesWithoutReplay")) { extern int g_afrEyes; g_afrEyes = bv ? 1 : 0; }   // 0.10.52
         else if (EqNoCase(key, "ScreenInEyes"))     { extern int g_screenInEyes; g_screenInEyes = bv ? 1 : 0; }   // SCREENROOM: title / flat screen drawn into the eyes (1) or a quad layer (0)
         else if (EqNoCase(key, "Window3D"))         { extern int g_win3d; g_win3d = bv ? 1 : 0; }
         else if (EqNoCase(key, "Window3DDistance")) { extern float g_winDist; g_winDist = fv < 0.8f ? 0.8f : (fv > 8.0f ? 8.0f : fv); }

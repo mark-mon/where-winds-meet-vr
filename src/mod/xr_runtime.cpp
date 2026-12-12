@@ -62,12 +62,12 @@ namespace so6vr {
 void HeadTrackRequestRecenter(); extern float g_fakePitchDeg, g_fakeMoveM; extern std::atomic<bool> g_dumpKey; extern std::wstring g_dumpDir; }   // config.cpp: DebugFakeHeadPitchDeg / DebugFakeHeadMoveM
 
 namespace so6vr {
-int g_screenInEyes = 1;      // SCREENROOM (config ScreenInEyes)
+int g_screenInEyes = 0;      // SCREENROOM (config ScreenInEyes; 0.10.52: default 0 = the 0.10.51 quad layer)
 // VDFPS (JJ 2026-12-06: "fix the misreporting in the Virtual Desktop overlay"; config / live XrNewFramesOnly, panel Tests):
 // 1 = a frame goes to the headset only when the game has a new picture, so VD's overlay shows the game's real rate and VD
 // does any in-between frames itself (reprojection / SSW). 0 = every refresh (the last picture repeated; overlay ~90).
 // Headset A/B hags9c: "both the same" -> default 1.
-int g_xrNewOnly = 1;
+int g_xrNewOnly = 0;   // 0.10.52: default 0 (PR #3 had 1; tried on Virtual Desktop only)
 HANDLE g_newFrameEvt = CreateEventW(nullptr, FALSE, FALSE, nullptr);   // VDFPS: set at every publish
 int g_winInEyes = 1;         // WINDOWEYES (config / live.txt Window3DInEyes): 3D screen drawn into the eyes (1) or per-eye quad layers (0)
 int g_loadStartFlat = 1;   // LOADSTART (config / live LoadingStartFlat), see LoadingFlatNow
@@ -1336,10 +1336,13 @@ void SubmitOneFrame() {
                         quad.space = g_space;
                         quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
                         quad.subImage.swapchain = g_swapchain;
-                        quad.subImage.imageRect = rect;
+                        // 0.10.52: the quad shows only rows v0..v1 (LOADSCREEN's 16:9 band of a square loading picture); 0..1 = whole, as 0.10.51
+                        const int32_t qy0 = (int32_t)lroundf(meta.v0 * (float)g_scHeight), qy1 = (int32_t)lroundf(meta.v1 * (float)g_scHeight);
+                        const bool band = qy0 > 0 && qy1 > qy0 + 16 && qy1 <= (int32_t)g_scHeight;
+                        quad.subImage.imageRect = band ? XrRect2Di{{0, qy0}, {(int32_t)g_scWidth, qy1 - qy0}} : rect;
                         quad.pose.orientation = {0, 0, 0, 1};
                         quad.pose.position = {0.0f, g_config.screenHeight, -g_config.screenDistance};
-                        quad.size = {g_config.screenWidth, g_config.screenWidth * float(g_scHeight) / float(g_scWidth)};
+                        quad.size = {g_config.screenWidth, g_config.screenWidth * float(band ? qy1 - qy0 : (int32_t)g_scHeight) / float(g_scWidth)};
                         layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
                         s_xrQuad++;
                     }

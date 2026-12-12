@@ -1340,3 +1340,28 @@ Stereo reconstruction on alternate-eye rendering as a third render mode ("Fast A
 method, the depth capture, the measurements and what went wrong on the way. Also in 0.10.24 - 0.10.34 (no stage note
 of their own): wardrobe flat-screen release rule, aim HUD distance (LT + RT), head aim (stick / mouse), login notice in
 the headset, HAGS detection and banner (docs/HAGS.md), flat-toggle combo choice, Advanced page folded into Debug.
+
+## 0.10.52 (2026-12-12): PR #3 (junglejuz) merged with every behaviour change opt-in
+PR #3 (commit 9fe4d10, on 0.10.51) brings the redesigned settings panel, the big 3D screen (`Window3D`, default off),
+the loading-screen flow (`LoadingAsScreen`, `LoadingKeepWindow`, `LoadingStartFlat`, `LoadingBand`, `LoadingExit*`),
+the title / menus drawn into the eyes, new-frames-only headset submission and a Windows build script
+(scripts/build_mod_vs.sh) plus an offline panel preview (tools/panel_preview). Tested by its author on a Quest 3 through
+Virtual Desktop only. The user's rule for merging: the panel redesign and the loading-screen flow may change behaviour
+by default; everything else must be switchable and default to the 0.10.51 behaviour.
+Changed on top of the PR (all switches on the panel's Tests page, config.txt and live.txt):
+| key | default | what |
+|---|---|---|
+| `XrNewFramesOnly` | 0 (PR: 1) | 1 = the XR thread waits (max 100 ms) for a new game picture before each headset frame (VD overlay shows the real rate) |
+| `ScreenInEyes` | 0 (PR: 1) | 1 = title / menu / flat screen drawn into each eye instead of the quad layer |
+| `WindowFillScreen` | 0 (new) | 1 = a reshaped game window fills the monitor's work-area height and is moved onto it (PR "WINBIG"); always on while `Window3D` is on |
+| `FlatWindowRestore` | 0 (new) | 1 = Flat mode puts the window back to 16:9 and the game's own size (PR "FLAT169") |
+| `AfrEyesWithoutReplay` | 0 (new) | 1 = AFR / Stereo Rebuild pose the camera per eye without `StereoReplay = 1` (PR's `HeadEyesActive`) |
+- Game field-of-view filter (PR "GAMEFOVLATCH": an input counts as the game's own only if it matches none of the last 64
+  values the mod set): no switch; it runs only while `Window3D` is on. Without the 3D screen `hk_BuildProj` is
+  0.10.51's code.
+- The quad layer (`ScreenInEyes` 0) now honours the loading band (rows v0..v1), so the loading screens keep their 16:9
+  middle without the screen-in-eyes path; with no band (title, menus) it is the 0.10.51 quad.
+- Found while merging: in 0.10.51, AFR and Stereo Rebuild only get an eye label when config.txt has the old DX11 key
+  `StereoReplay = 1`; a fresh config does not, and those modes then fall back to the flat screen. The PR fixes that;
+  here it is `AfrEyesWithoutReplay` (default off) until the user decides.
+- Not done: the PR's code refers to docs/RECON.md and test runs ("hags9c", "hags16" ...) that are not in this repository.

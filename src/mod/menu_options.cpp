@@ -65,6 +65,7 @@ int g_menuShots = 0;   // 1 = requested, 2 = running (Debug page: pictures of al
 extern int g_camPosField, g_fixCamPos, g_patchPos, g_stereoGroups, g_histSwap, g_relPure, g_skipShadow, g_patchEarly, g_afr;
 extern float g_stereoUnits, g_cullMargin;
 extern int g_matchAspect;
+extern int g_winFill, g_flatRestore, g_afrEyes;   // render_res.cpp, wwm_head.cpp (0.10.52)
 extern int g_loadKeep, g_loadExitN; extern float g_loadExitCover; extern int g_xrNewOnly, g_loadStartFlat, g_loadAsScreen, g_loadHoldOn, g_loadBand; extern int g_win3d, g_winLean, g_winGameView, g_winInEyes, g_screenInEyes; extern float g_winDist, g_winWidth, g_winRes;   // wwm_head.cpp, xr_runtime.cpp
 extern int g_d12History; extern int g_camLockFlat; extern int g_flatCombo;
 extern std::atomic<bool> g_dumpKey;
@@ -340,6 +341,12 @@ void Register() {
         "1 = the title and menu screen is drawn into each eye's full picture (Virtual Desktop fix).\n0 = a separate screen layer, as before.");
     o.AddInt(T, "Window3DInEyes", "3D screen drawn into the eyes", &g_winInEyes, 0, 1, 1,
         "1 = the big 3D screen is drawn into each eye's full picture. 0 = per-eye screen layers.");
+    o.AddInt(T, "WindowFillScreen", "Reshaped window fills the monitor", &g_winFill, 0, 1, 1,
+        "1 = when the mod changes the game window's shape, it makes it as large as the monitor allows\n(and moves it back onto the monitor). 0 = one side is shrunk, as before. Always on with the 3D screen.");
+    o.AddInt(T, "FlatWindowRestore", "Flat mode: window back to 16:9", &g_flatRestore, 0, 1, 1,
+        "1 = switching to Flat puts the game window back to 16:9 and the game's own size.\n0 = the window keeps the shape it had, as before.");
+    o.AddInt(T, "AfrEyesWithoutReplay", "Alternate eye / Stereo Rebuild without StereoReplay", &g_afrEyes, 0, 1, 1,
+        "1 = AFR and Stereo Rebuild pose the camera per eye without \"StereoReplay = 1\" in config.txt.\n0 = as before (without that line they fall back to the flat screen).");
 
     // Report a problem (last page): record what the headset shows, with full logging, for a problem report
     static std::wstring modDir = ModDir();

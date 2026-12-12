@@ -29,6 +29,7 @@ namespace so6vr {
 void StereoBackbufferSize(uint32_t& w, uint32_t& h);
 extern HWND g_gameWnd;
 extern int g_matchAspect;
+extern int g_win3d; extern int g_winFill;   // wwm_head.cpp, below (0.10.52)
 
 std::atomic<uint32_t> g_hmdW{0}, g_hmdH{0};      // recommended per-eye size from the OpenXR runtime
 namespace {
@@ -110,8 +111,10 @@ bool ShapeWindow(HWND wnd, float want, int gameW, int gameH, bool gameIsWindow) 
     // WINBIG (hags19, JJ: "the desktop window is still small"): the shape used to be made by SHRINKING one side only, so going
     // square -> wide (the 3D screen) left a 1388x794 window. Now: the largest window of that shape that fits the monitor's work
     // area (never larger than the monitor, VR_ESSENTIALS 4), moved back onto it if it would stick out.
+    // 0.10.52: only with WindowFillScreen = 1 or while the big 3D screen is on (that is what it was made for); otherwise the
+    // 0.10.51 behaviour (shrink one side, window stays where it is).
     bool move = false; int px = wr.left, py = wr.top;
-    {   MONITORINFO mi{sizeof mi};
+    if (g_winFill || g_win3d) {   MONITORINFO mi{sizeof mi};
         if (GetMonitorInfoW(MonitorFromWindow(wnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
             const RECT& wa = mi.rcWork; const int aw = (wa.right - wa.left) - bw, ah = (wa.bottom - wa.top) - bh;
             if (aw > 400 && ah > 300) {
@@ -250,7 +253,10 @@ void RenderResTick() {}
 // window in the 3D shape (near-square) and the game at the told size when Flat was chosen mid-game, so the flat screen
 // showed a tall square picture; with LoadingBand 2 it would be cropped. Now Flat gives the game its own window size back
 // and makes the window 16:9 again: the whole game picture, laid out for 16:9, nothing cut. Called on the flat path.
+int g_winFill = 0;       // config / live WindowFillScreen (0.10.52, default 0): reshaped window fills the monitor's height (PR #3 WINBIG); always on with the 3D screen
+int g_flatRestore = 0;   // config / live FlatWindowRestore (0.10.52, default 0): flat mode puts the window back to 16:9 and the game's own size (PR #3 FLAT169)
 void RenderResFlatRestore() {
+    if (!g_flatRestore) return;
     HWND wnd = g_gameWnd; if (!wnd) return;
     static DWORD last = 0; const DWORD now = GetTickCount(); if (now - last < 500) return; last = now;
     if (g_fakeW.load()) {
