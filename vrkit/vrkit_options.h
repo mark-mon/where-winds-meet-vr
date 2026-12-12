@@ -26,6 +26,11 @@ struct Option {
     std::function<void()> onChange;           // apply live (called after every change)
     std::function<bool()> visible;            // optional: hide when this returns false
     std::string defaultText;                  // value at registration, for "reset"
+    // look only (painted skin): a sub-heading drawn above the first row of a run with the same group; a Choice shown
+    // as a grid of buttons (each with an optional one-line note) instead of a value with arrows
+    std::string group;
+    bool segmented = false;
+    std::vector<std::string> choiceNotes;     // Choice: optional small line under each button (same order)
 };
 
 class Options {

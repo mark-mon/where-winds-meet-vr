@@ -212,9 +212,24 @@ void __fastcall hk_BuildProj(void* cam, int w, int h, float l, float r, float d,
         if (s.projs <= 3) LOGI("cam BuildProj %p (vt rva %llx) %dx%d angles L %.2f R %.2f D %.2f U %.2f deg near %.3f far %.1f", cam, (unsigned long long)(s.vt - g_base),
                                w, h, l * 57.2958f, r * 57.2958f, d * 57.2958f, u * 57.2958f, n, f);
     }
-    if (c == g_mainP && HeadTrackedMode()) {
-        g_gameVFovDeg.store((d + u) * 57.29578f, std::memory_order_relaxed);   // what the game asked for (zoom while aiming?), before the headset's frustum replaces it
-        HeadApplyProjection(l, r, d, u);
+    if (c == g_mainP) {
+        // GAMEFOVLATCH (hags16): the game passes the camera's STORED frustum back in on the frames it does not set a new
+        // one, i.e. our last headset frustum (hags15 log: 65 -> 78 -> 93 -> 111 -> 132 deg, the 3D screen zoomed in a loop).
+        // The game's own angle is an input that is NOT our last output; keep the last such one.
+        // hags17: the stored frustum comes back from SEVERAL frames earlier (hags16 log: 60 -> 101 -> 77 -> 132 -> 100 ...),
+        // so an input is the game's own only if it matches NONE of our last 64 outputs (vertical span, 0.01 deg).
+        static float s_out[64] = {}; static int s_outN = 0, s_outI = 0;
+        const float inV = (d + u) * 57.29578f;
+        bool ours = false; for (int i = 0; i < s_outN; ++i) if (fabsf(s_out[i] - inV) < 0.01f) { ours = true; break; }
+        if (!ours) {
+            const float was = g_gameVFovDeg.exchange(inV, std::memory_order_relaxed);
+            static int said = 0; if (fabsf(was - inV) > 0.5f && said < 200) { ++said;
+                LOGI("camera: the game's own field of view %.2f deg vertical x %.2f horizontal at %dx%d (was %.2f vertical; %s, %s)", inV, (l + r) * 57.29578f, w, h, was,
+                     HeadTrackedMode() ? "head-tracked mode" : "flat mode", HeadTitleNow() ? "title / login camera" : "world camera"); }
+        }
+        if (!HeadTrackedMode()) { o_BuildProj(cam, w, h, l, r, d, u, n, f); return; }   // flat mode: only measured (FOVMEASURE, hags18)
+        const bool applied = HeadApplyProjection(l, r, d, u);
+        if (applied) { const float outV = (d + u) * 57.29578f; if (fabsf(outV - inV) > 0.005f) { s_out[s_outI] = outV; s_outI = (s_outI + 1) & 63; if (s_outN < 64) ++s_outN; } }
         if (!HeadTitleNow()) { const float ang[4] = { l, r, d, u }; RenderResOnProjection(w, h, ang); }   // (title: keep the size, its frustum is the game's own)
         g_pProj.w = w; g_pProj.h = h; g_pProj.a[0] = l; g_pProj.a[1] = r; g_pProj.a[2] = d; g_pProj.a[3] = u; g_pProj.n = n; g_pProj.f = f; g_pProj.ok = true;
     }

@@ -28,6 +28,8 @@ std::vector<int> PageItems(int page) {
     return r;
 }
 
+int g_segOpt = -1, g_segFocus = -1;   // the button grid the highlight is in, and which button
+
 void Close() {
     g_open = false;
     input::SetBlocking(false);
@@ -39,15 +41,40 @@ void Close() {
 void Navigate(uint32_t b) {
     auto pages = Options::Get().Pages();
     if (pages.empty()) return;
-    if (b & input::PagePrev) { g_page = (g_page + (int)pages.size() - 1) % (int)pages.size(); g_sel = 0; }
-    if (b & input::PageNext) { g_page = (g_page + 1) % (int)pages.size(); g_sel = 0; }
+    if (b & input::PagePrev) { g_page = (g_page + (int)pages.size() - 1) % (int)pages.size(); g_sel = 0; g_segFocus = -1; }
+    if (b & input::PageNext) { g_page = (g_page + 1) % (int)pages.size(); g_sel = 0; g_segFocus = -1; }
     auto items = PageItems(g_page);
     if (items.empty()) return;
     int n = (int)items.size();
+    g_sel = (std::min)(g_sel, n - 1);
+    // A choice shown as a button grid (2 columns, Option::segmented): the D-pad moves a highlight over the buttons, A picks
+    // the highlighted one, up / down past the grid's edge goes to the setting above / below. Nothing changes while the
+    // highlight moves (JJ 2026-12-06: cycling the 3D modes with A was unintuitive; passing a mode must not switch to it).
+    {
+        Option& o = Options::Get().All()[items[g_sel]];
+        if (o.segmented && o.type == OptType::Choice && !o.choices.empty()) {
+            const int cn = (int)o.choices.size();
+            int cur = 0; for (int k = 0; k < cn; ++k) if (o.s && o.choices[k] == *o.s) cur = k;
+            if (g_segOpt != items[g_sel] || g_segFocus < 0 || g_segFocus >= cn) { g_segOpt = items[g_sel]; g_segFocus = cur; }
+            bool used = false;
+            if ((b & input::Up) && g_segFocus >= 2) { g_segFocus -= 2; used = true; }
+            else if ((b & input::Down) && g_segFocus + 2 < cn) { g_segFocus += 2; used = true; }
+            if ((b & input::Left) && (g_segFocus % 2) == 1) { g_segFocus -= 1; used = true; }
+            if ((b & input::Right) && (g_segFocus % 2) == 0 && g_segFocus + 1 < cn) { g_segFocus += 1; used = true; }
+            if (b & input::Accept) { if (g_segFocus != cur) Options::Get().Step(o, g_segFocus - cur); used = true; }
+            if (b & input::Reset) { Options::Get().Reset(o); g_segFocus = -1; used = true; }
+            if (used || (b & (input::Left | input::Right))) return;
+        }
+    }
     if (b & input::Up) g_sel = (g_sel + n - 1) % n;
     if (b & input::Down) g_sel = (g_sel + 1) % n;
     g_sel = (std::min)(g_sel, n - 1);
     Option& o = Options::Get().All()[items[g_sel]];
+    if (o.segmented && o.type == OptType::Choice && (b & (input::Up | input::Down))) {   // entering a grid: the highlight starts on the chosen
+        g_segOpt = items[g_sel]; g_segFocus = 0;                                         // button (from below: on its bottom row)
+        for (int k = 0; k < (int)o.choices.size(); ++k) if (o.s && o.choices[k] == *o.s) g_segFocus = k;
+        return;
+    }
     if (b & input::Left) Options::Get().Step(o, -1);
     if (b & input::Right) Options::Get().Step(o, +1);
     if (b & input::Accept) Options::Get().Activate(o);
@@ -148,6 +175,12 @@ void BuildFrame() {
     const ImU32 cText = IM_COL32(235, 238, 245, 255), cDim = IM_COL32(150, 158, 175, 255), cAcc = IM_COL32(110, 180, 255, 255),
                 cSel = IM_COL32(60, 90, 140, 255), cWarn = IM_COL32(255, 190, 90, 255);
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (!g_open && !g_notice.empty() && g_s.skin == 1) {
+        skin::DrawNotice(dl, W, H, g_s.fontPx, g_s.theme, g_notice, g_skinFonts);
+        ImGui::End();
+        ImGui::Render();
+        return;
+    }
     if (!g_open && !g_notice.empty()) {
         // notice: a box in the middle of the (otherwise transparent) panel
         ImFont* font = ImGui::GetFont(); const float hPx = g_s.fontPx * 1.5f, bPx = g_s.fontPx * 1.05f, gap = g_s.fontPx * 0.45f;
@@ -166,13 +199,17 @@ void BuildFrame() {
     }
     if (g_s.skin == 1) {
         skin::Model m; m.W = W; m.H = H; m.fontPx = g_s.fontPx; m.alpha = g_s.backgroundAlpha; m.theme = g_s.theme;
-        m.title = g_s.title; if (g_s.statusLine) m.status = g_s.statusLine();
+        m.title = g_s.title; if (g_s.statusLine) m.status = g_s.statusLine(); m.eyebrow = g_s.eyebrow;
         m.pages = Options::Get().Pages(); m.page = g_page;
+        if (g_page < (int)m.pages.size()) for (auto& pn : g_s.pageNotes) if (pn.first == m.pages[g_page]) m.pageNote = pn.second;
         auto its = PageItems(g_page); auto& all = Options::Get().All();
         m.sel = its.empty() ? 0 : (std::min)(g_sel, (int)its.size() - 1);
         for (int k : its) {
             const Option& o = all[k]; skin::Row r;
             r.label = o.label; r.value = Options::Get().DisplayText(o); r.restart = o.needsRestart;
+            r.help = o.help; r.group = o.group; r.segmented = o.segmented && o.type == OptType::Choice;
+            if (r.segmented) { for (size_t c = 0; c < o.choices.size(); ++c) r.choiceLabels.push_back(c < o.choiceLabels.size() ? o.choiceLabels[c] : o.choices[c]); r.choiceNotes = o.choiceNotes;
+                r.focusIndex = (g_segOpt == k && g_segFocus >= 0) ? g_segFocus : -1; }
             switch (o.type) {
             case OptType::Bool: r.type = skin::RowBool; r.on = o.b && *o.b; break;
             case OptType::Int: case OptType::Float: {
@@ -180,13 +217,18 @@ void BuildFrame() {
                 float v = o.type == OptType::Int ? (o.i ? (float)*o.i : 0.f) : (o.f ? *o.f : 0.f);
                 r.frac = o.maxV > o.minV ? (v - o.minV) / (o.maxV - o.minV) : -1.f; break; }
             case OptType::Action: r.type = skin::RowAction; break;
-            default: r.type = skin::RowChoice; break;
+            default: {
+                r.type = skin::RowChoice;
+                r.choiceCount = (int)o.choices.size();
+                if (o.s) for (int c = 0; c < r.choiceCount; ++c) if (o.choices[c] == *o.s) r.choiceIndex = c;
+                if (r.choiceCount == 1 && o.choices[0].empty()) r.choiceCount = 0;   // a read-only line
+                break; }
             }
             m.rows.push_back(std::move(r));
         }
         if (!its.empty()) { const Option& o = all[its[m.sel]]; m.help = o.help; m.key = o.key; }
         skin::Draw(dl, m, g_skinFonts);
-        DrawBanner(dl, W, H, pad);
+        if (!g_banner.empty() && g_page == 0) skin::DrawBanner(dl, W, H, g_s.fontPx, g_s.theme, g_banner, g_skinFonts);
         ImGui::End();
         ImGui::Render();
         return;
@@ -256,6 +298,7 @@ void SetOpen(bool open) { if (open == g_open) return; if (open) { g_open = true;
 int PageCount() { return (int)Options::Get().Pages().size(); }
 int PageRows(int page) { return (int)PageItems(page).size(); }
 void GetCursor(int& page, int& sel) { page = g_page; sel = g_sel; }
+void PressForTest(uint32_t buttons) { Navigate(buttons); }
 void SetCursor(int page, int sel) {
     int n = PageCount(); if (n <= 0) return;
     g_page = (std::max)(0, (std::min)(page, n - 1));

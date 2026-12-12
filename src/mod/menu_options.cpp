@@ -5,6 +5,7 @@
 #include "menu_options.h"
 #include "vrkit_record.h"
 #include "vrkit_menu_core.h"
+#include "menu_look.h"
 #include <mutex>
 #include <atomic>
 namespace vrkit { namespace record { void RegisterMenuPage(const char* page, const wchar_t* logFolder, void (*beforeQuit)(), void (*extraRows)(const char* page)); } }
@@ -64,6 +65,7 @@ int g_menuShots = 0;   // 1 = requested, 2 = running (Debug page: pictures of al
 extern int g_camPosField, g_fixCamPos, g_patchPos, g_stereoGroups, g_histSwap, g_relPure, g_skipShadow, g_patchEarly, g_afr;
 extern float g_stereoUnits, g_cullMargin;
 extern int g_matchAspect;
+extern int g_loadKeep, g_loadExitN; extern float g_loadExitCover; extern int g_xrNewOnly, g_loadStartFlat, g_loadAsScreen, g_loadHoldOn, g_loadBand; extern int g_win3d, g_winLean, g_winGameView, g_winInEyes, g_screenInEyes; extern float g_winDist, g_winWidth, g_winRes;   // wwm_head.cpp, xr_runtime.cpp
 extern int g_d12History; extern int g_camLockFlat; extern int g_flatCombo;
 extern std::atomic<bool> g_dumpKey;
 void WwmHudConfigure();
@@ -91,29 +93,60 @@ int g_frames = 0;
 
 std::string g_actualText = "-";
 std::string Status() {
+    // first chip: the 3D mode
+    const std::string mode0 = g_modeStr == "Flat" ? "Flat screen" : g_modeStr == "Native" ? "Native 3D" : g_modeStr == "AFR" ? "Alternate eye" :
+                             g_modeStr == "FastAER" ? "Stereo rebuild" : g_modeStr;
+    std::string mode = mode0; if (g_win3d && g_modeStr != "Flat") mode += " on screen";
     uint32_t w = 0, h = 0;
     RenderResCurrent(w, h);
-    char b[96];
+    char b[192];
     int aw = 0, ah = 0, gw = 0, gh = 0;
     bool lim = RenderResLimited(aw, ah, gw, gh);
-    if (gw > 0) snprintf(b, sizeof(b), "%.0f fps | %dx%d per eye%s", g_fps, gw, gh, lim ? " (game limit)" : "");
-    else snprintf(b, sizeof(b), "%.0f fps | %ux%u per eye", g_fps, w, h);
+    if (gw > 0) snprintf(b, sizeof(b), "%s | %.0f fps | %dx%d per eye%s", mode.c_str(), g_fps, gw, gh, lim ? " (game limit)" : "");
+    else snprintf(b, sizeof(b), "%s | %.0f fps | %ux%u per eye", mode.c_str(), g_fps, w, h);
     std::string rec = vrkit::record::StatusText();
     return rec.empty() ? std::string(b) : std::string(b) + " | " + rec;
 }
 
+// ---- The big 3D screen (from the wwmvr_hags / jj4 builds; Lean to look around on by default, JJ 2026-12-05)
+bool s_win3d = false, s_winLean = true, s_winGameView = true;
+void RegisterScreen(vrkit::Options& o) {
+    s_win3d = g_win3d != 0; s_winLean = g_winLean != 0;
+    o.AddBool("View", "Window3D", "Play on a big 3D screen", &s_win3d,
+        "The game in 3D on a screen in the room, like a 3D TV. Much faster than the full view:\nonly the screen is drawn. Head turns never move the camera. Works with native stereo,\nalternate eye and Stereo rebuild.",
+        [] { g_win3d = s_win3d ? 1 : 0; LOGI("menu: big 3D screen -> %d", g_win3d); }).visible = [] { return g_config.renderMode == Config::Native; };
+    o.AddFloat("View", "Window3DDistance", "  screen distance (m)", &g_winDist, 0.8f, 8.0f, 0.1f, 1, "How far away the screen stands.")
+        .visible = [] { return g_win3d != 0; };
+    o.AddFloat("View", "Window3DWidth", "  screen width (m)", &g_winWidth, 0.8f, 10.0f, 0.1f, 1, "Width of the screen; its height is 9/16 of it.")
+        .visible = [] { return g_win3d != 0; };
+    o.AddBool("View", "Window3DLean", "  Lean to look around", &s_winLean,
+        "On: leaning in or to the side looks around the screen like a window. Head turns\nnever move the camera. Off: a fixed seat.",
+        [] { g_winLean = s_winLean ? 1 : 0; LOGI("menu: 3D screen lean -> %d", g_winLean); }).visible = [] { return g_win3d != 0; };
+    o.AddFloat("View", "Window3DResolution", "  screen sharpness", &g_winRes, 0.0f, 3.0f, 0.1f, 1,
+        "How many pixels the game draws for the screen. Higher = sharper, slower.\n0 = the full headset size (slowest).")
+        .visible = [] { return g_win3d != 0; };
+    s_winGameView = g_winGameView != 0;
+    o.AddBool("View", "Window3DGameView", "  Game's own field of view", &s_winGameView,
+        "On: the screen shows the game's own field of view, like on a monitor.\nOff: the screen's real size in the room decides it.",
+        [] { g_winGameView = s_winGameView ? 1 : 0; LOGI("menu: 3D screen game view -> %d", g_winGameView); }).visible = [] { return g_win3d != 0; };
+}
+
+// Panel layout (JJ 2026-12-06, ported onto 0.10.51 on 2026-12-12): pages View / Picture / HUD / Aiming / Menu panel /
+// Tests (only when asked) / Report a problem, plain labels, the look in menu_look.h.
 void Register() {
     auto& o = vrkit::Options::Get();
     Config& c = g_config;
 
-    // The menu offers Flat and Native only. Mono (not release quality) still works when set by hand in
+    // The menu offers Flat, Native, Stereo Rebuild and AFR. Mono (not release quality) still works when set by hand in
     // config.txt; it is then listed too, so opening the menu does not silently change the mode.
     g_modeStr = ModeStr(c.renderMode == Config::AER ? Config::Mono : c.renderMode);
     if (g_modeStr == "Native" && g_afr) g_modeStr = g_afr == 2 ? "FastAER" : "AFR";
+    // (MODES6 tried and withdrawn the same evening, JJ: the 3D window works with every stereo mode, so it stays a switch;
+    // Mono is hidden in the author's 0.10.51, so it stays hidden here too)
     const bool showMono = g_modeStr == "Mono";
     std::vector<std::string> modes = showMono ? std::vector<std::string>{"Flat", "Mono", "Native", "FastAER", "AFR"} : std::vector<std::string>{"Flat", "Native", "FastAER", "AFR"};
-    auto& mode = o.AddChoice("View", "RenderMode", "Render mode", &g_modeStr, modes,
-        "Flat: virtual screen. Native: both eyes rendered every frame.\nStereo Rebuild: much faster full-frame AER (one eye rendered per frame, the other rebuilt\nfrom it), but may have some artifacts. Alternate eye: one eye per frame, the other keeps\nits last picture.",
+    auto& mode = o.AddChoice("View", "RenderMode", "How the game is shown", &g_modeStr, modes,
+        "Flat screen: the game on a big screen in front of you. Native stereo: real 3D, both eyes drawn every frame. Stereo rebuild: one eye drawn per frame, the other rebuilt from it - much faster, but may show some flaws. Alternate eye: one eye per frame, the other keeps its last picture.",
         [] {
             int m = g_modeStr == "Flat" ? Config::Flat : g_modeStr == "Mono" ? Config::Mono : Config::Native;
             g_afr = g_modeStr == "AFR" ? 1 : g_modeStr == "FastAER" ? 2 : 0;
@@ -121,177 +154,201 @@ void Register() {
             g_config.activeMode = m;
             LOGI("menu: render mode -> %s", g_modeStr.c_str());
         });
-    mode.choiceLabels = showMono ? std::vector<std::string>{"Flat screen", "Mono (head-tracked)", "Native stereo", "Stereo Rebuild", "Alternate eye (AFR)"}
-                                    : std::vector<std::string>{"Flat screen", "Native stereo", "Stereo Rebuild", "Alternate eye (AFR)"};
+    mode.choiceLabels = showMono ? std::vector<std::string>{"Flat screen", "Mono (head-tracked)", "Native stereo", "Stereo rebuild", "Alternate eye (AFR)"}
+                                 : std::vector<std::string>{"Flat screen", "Native stereo", "Stereo rebuild", "Alternate eye (AFR)"};
+    RegisterScreen(o);
 
-    o.AddFloat("View", "WorldScale", "World scale", &c.worldScale, 0.05f, 10.0f, 0.05f, 2,
-        "1 = real-world scale for head movement and eye separation.\nLarger values exaggerate depth and head movement.");
-    o.AddBool("View", "HorizonLock", "Level horizon", &c.horizonLock,
-        "Remove the game camera's up/down tilt; look up and down with your head.");
-    // DX12: foveation. Both work in native stereo and alternate eye; they add up.
-    {
-        o.AddBool("View", "FoveatedDlss", "Foveated DLSS", &c.fovDlss,
-            "DLSS only works on the centre of each eye; the edge is upscaled with a cheap\nfilter. Saves a large part of DLSS's cost at big render sizes. Needs DLSS on in the\ngame. DirectX 12 only.",
-            [] { LOGI("menu: foveated DLSS -> %d", (int)g_config.fovDlss); })
-            .visible = [] { return D12Active(); };
-        o.AddFloat("View", "FoveatedDlssSize", "  sharp centre", &c.fovDlssSize, 0.30f, 1.00f, 0.05f, 2,
-            "Size of the part DLSS still does, as a fraction of the eye picture's width and height.\nSmaller = faster, and the soft edge comes closer to where you look.")
-            .visible = [] { return D12Active() && g_config.fovDlss; };
-        o.AddBool("View", "FoveatedDlssBorder", "  show its border", &c.fovDlssBorder, "Draw a red frame around the sharp centre (for setting it up).")
-            .visible = [] { return D12Active() && g_config.fovDlss; };
-        g_presetStr = c.dlssPreset > 0 && c.dlssPreset < 27 ? std::string(1, char('A' + c.dlssPreset - 1)) : "Game";
-        o.AddChoice("View", "DlssPreset", "DLSS model preset", &g_presetStr, {"Game", "E", "F", "J", "K", "L", "M"},
-            "Which DLSS model the game's DLSS runs, whatever quality mode is set in the game.\nGame = the game's own choice (Quality -> K). E / F: older models. J / K: first\ntransformer models. L / M: newest (DLSS 4.5; M for Performance, L for Ultra\nPerformance by NVIDIA's own table). Needs a DLSS library that has the preset.\nWith foveated DLSS on it applies at once; otherwise when the game next sets DLSS\nup: change the DLSS quality in the game's menu once, or restart.",
-            [] { g_config.dlssPreset = g_presetStr.size() == 1 ? g_presetStr[0] - 'A' + 1 : 0; LOGI("menu: DLSS preset -> %s (%d)", g_presetStr.c_str(), g_config.dlssPreset); })
-            .visible = [] { return D12Active(); };
-        g_fovStr = c.fovRender == 1 ? "Mild" : c.fovRender == 2 ? "Medium" : c.fovRender == 3 ? "Strong" : "Off";
-        o.AddChoice("View", "FoveatedRendering", "Foveated rendering", &g_fovStr, {"Off", "Mild", "Medium", "Strong"},
-            "The edge of each eye is shaded with fewer pixels (variable rate shading).\nMild: half detail in the outer part only. Medium: half detail everywhere outside\nthe centre. Strong: as Medium, quarter detail at the very edge. DirectX 12 only.",
-            [] { g_config.fovRender = g_fovStr == "Mild" ? 1 : g_fovStr == "Medium" ? 2 : g_fovStr == "Strong" ? 3 : 0; LOGI("menu: foveated rendering -> %s", g_fovStr.c_str()); })
-            .visible = [] { return D12Active(); };
-        o.AddFloat("View", "FoveatedRenderingCentre", "  full-detail centre", &c.fovRenderInner, 0.20f, 0.90f, 0.05f, 2,
-            "How far from the middle of the eye picture full detail goes (0.5 = half way to the edge).")
-            .visible = [] { return D12Active() && g_config.fovRender > 0; };
-    }
+    o.AddFloat("View", "WorldScale", "Your size in the world", &c.worldScale, 0.05f, 10.0f, 0.05f, 2,
+        "1 = your real size. Higher values make you a giant: the world looks smaller, and depth and head movement are exaggerated.");
+    o.AddBool("View", "HorizonLock", "Keep the horizon level", &c.horizonLock,
+        "The game camera no longer tilts up and down; you look up and down with your head.");
     g_reprojStr = c.reprojection == 1 ? "Mod" : "Runtime";
     // Render size: the game's window or the headset's own size (render_res.cpp). Live.
     g_resStr = c.renderResMode == Config::ResGame ? "Game" : c.renderResMode == Config::ResAuto ? "Auto" : "Custom";
     {
         std::vector<std::string> vals = {"Game", "Auto"}, labels = {"Game window", "Headset"};
         if (c.renderResMode == Config::ResExplicit) { vals.push_back("Custom"); labels.push_back("Custom (config.txt)"); }
-        auto& rr = o.AddChoice("View", "RenderResolutionMode", "Render resolution", &g_resStr, vals,
+        auto& rr = o.AddChoice("Picture", "RenderResolutionMode", "Resolution", &g_resStr, vals,
             "Size each eye is rendered at.\nGame window: the size of the game's window (as before).\n"
             "Headset: the headset's own recommended size, whatever the monitor is - sharper, slower.",
             [] { auto& c = g_config; if (g_resStr == "Game") c.renderResMode = Config::ResGame; else if (g_resStr == "Auto") c.renderResMode = Config::ResAuto;
                  LOGI("menu: render resolution -> %s", g_resStr.c_str()); });
         rr.choiceLabels = labels;
     }
-    o.AddFloat("View", "RenderScale", "Resolution scale", &c.renderScale, 0.3f, 3.0f, 0.05f, 2,
+    o.AddFloat("Picture", "RenderScale", "Resolution scale", &c.renderScale, 0.3f, 3.0f, 0.05f, 2,
         "Multiplies the Headset size. 1.0 = what the headset recommends. Lower it for more frames\nper second; it changes a moment after you stop. The game never renders wider than its own\nresolution setting: the line at the bottom says what it really renders.")
         .visible = [] { return g_config.renderResMode != Config::ResGame; };
     {   // read-only row: what the game really renders (the game caps the width at its own resolution setting)
-        auto& ar = o.AddChoice("View", "", "Actually rendered", &g_actualText, {""},
+        auto& ar = o.AddChoice("Picture", "", "Rendered now", &g_actualText, {""},
             "What the game really renders per eye. It never renders wider than the width of its own\nresolution setting: \"game limit\" means the scale asks for more than that. Raise the game's\nresolution (NVIDIA DSR / AMD VSR give sizes above the monitor's) or lower the scale.");
         ar.visible = [] { return g_config.renderResMode != Config::ResGame; };
     }
-    // (No foveated-rendering rows: NVIDIA variable-rate shading cannot be used with this game, see FINDINGS 0.9.27.)
-    o.AddFloat("View", "LumaSharpen", "Sharpening", &c.sharpen, 0.0f, 10.0f, 0.05f, 2,
-        "LumaSharpen on the headset picture (not the HUD). 0 = off, 0.65 = the usual setting, up to 10.\nChanges at once - use it to tell softness from other problems.");
-    auto& rp = o.AddChoice("View", "Reprojection", "Reprojection", &g_reprojStr, {"Mod", "Runtime"},
-        "Who corrects each frame for head movement between rendering and display.\nMod is recommended.",
+    o.AddFloat("Picture", "LumaSharpen", "Sharpness", &c.sharpen, 0.0f, 10.0f, 0.05f, 2,
+        "Sharpens the headset picture (not the HUD). 0 = off, 0.65 = the usual setting, up to 10. Changes at once - use it to tell softness from other problems.");
+    // DX12: foveation. Both work in native stereo and alternate eye; they add up.
+    {
+        o.AddBool("Picture", "FoveatedDlss", "Foveated DLSS (faster)", &c.fovDlss,
+            "DLSS only works on the centre of each eye; the edge is upscaled with a cheap\nfilter. Saves a large part of DLSS's cost at big render sizes. Needs DLSS on in the\ngame. DirectX 12 only.",
+            [] { LOGI("menu: foveated DLSS -> %d", (int)g_config.fovDlss); })
+            .visible = [] { return D12Active(); };
+        o.AddFloat("Picture", "FoveatedDlssSize", "  size of the sharp centre", &c.fovDlssSize, 0.30f, 1.00f, 0.05f, 2,
+            "Size of the part DLSS still does, as a fraction of the eye picture's width and height.\nSmaller = faster, and the soft edge comes closer to where you look.")
+            .visible = [] { return D12Active() && g_config.fovDlss; };
+        o.AddBool("Picture", "FoveatedDlssBorder", "  show its border", &c.fovDlssBorder, "Draw a red frame around the sharp centre (for setting it up).")
+            .visible = [] { return D12Active() && g_config.fovDlss; };
+        g_presetStr = c.dlssPreset > 0 && c.dlssPreset < 27 ? std::string(1, char('A' + c.dlssPreset - 1)) : "Game";
+        o.AddChoice("Picture", "DlssPreset", "DLSS model", &g_presetStr, {"Game", "E", "F", "J", "K", "L", "M"},
+            "Which DLSS model the game's DLSS runs, whatever quality mode is set in the game.\nGame = the game's own choice (Quality -> K). E / F: older models. J / K: first\ntransformer models. L / M: newest (DLSS 4.5; M for Performance, L for Ultra\nPerformance by NVIDIA's own table). Needs a DLSS library that has the preset.\nWith foveated DLSS on it applies at once; otherwise when the game next sets DLSS\nup: change the DLSS quality in the game's menu once, or restart.",
+            [] { g_config.dlssPreset = g_presetStr.size() == 1 ? g_presetStr[0] - 'A' + 1 : 0; LOGI("menu: DLSS preset -> %s (%d)", g_presetStr.c_str(), g_config.dlssPreset); })
+            .visible = [] { return D12Active(); };
+        g_fovStr = c.fovRender == 1 ? "Mild" : c.fovRender == 2 ? "Medium" : c.fovRender == 3 ? "Strong" : "Off";
+        o.AddChoice("Picture", "FoveatedRendering", "Less detail at the edges", &g_fovStr, {"Off", "Mild", "Medium", "Strong"},
+            "The edge of each eye is shaded with fewer pixels (variable rate shading).\nMild: half detail in the outer part only. Medium: half detail everywhere outside\nthe centre. Strong: as Medium, quarter detail at the very edge. DirectX 12 only.",
+            [] { g_config.fovRender = g_fovStr == "Mild" ? 1 : g_fovStr == "Medium" ? 2 : g_fovStr == "Strong" ? 3 : 0; LOGI("menu: foveated rendering -> %s", g_fovStr.c_str()); })
+            .visible = [] { return D12Active(); };
+        o.AddFloat("Picture", "FoveatedRenderingCentre", "  size of the full-detail centre", &c.fovRenderInner, 0.20f, 0.90f, 0.05f, 2,
+            "How far from the middle of the eye picture full detail goes (0.5 = half way to the edge).")
+            .visible = [] { return D12Active() && g_config.fovRender > 0; };
+    }
+    auto& rp = o.AddChoice("View", "Reprojection", "Head-motion correction", &g_reprojStr, {"Mod", "Runtime"},
+        "Who moves each finished picture to where your head is when it is shown, so the view stays steady. Mod is recommended.",
         [] { g_config.reprojection = g_reprojStr == "Mod" ? 1 : 0; });
     rp.choiceLabels = {"Mod (recommended)", "SteamVR / driver"};
-    o.AddFloat("View", "PredictionFrames", "Pose prediction (frames)", &c.predictionFrames, 0.0f, 5.0f, 0.25f, 2,
-        "How far ahead the head pose is predicted, in headset frames.\nLower if the view lags, raise if it overshoots.");
-    o.AddAction("View", "Recentre view (F9)", [] { HeadTrackRequestRecenter(); }, "Makes the current head position and direction the centre.");
+    o.AddFloat("View", "PredictionFrames", "Head look-ahead (frames)", &c.predictionFrames, 0.0f, 5.0f, 0.25f, 2,
+        "How far ahead the mod guesses where your head will be, in headset frames. Lower it if the view lags behind your head, raise it if it overshoots.");
+    o.AddAction("View", "Re-centre (F9)", [] { HeadTrackRequestRecenter(); }, "Makes where you are and where you look now the centre of the view.");
 
     // HUD
     o.AddBool("HUD", "HudLayer", "HUD on its own panel", &c.hudLayer,
         "Show the game's HUD on a flat panel instead of inside the 3D image.\nApplies from the next frame.",
         [] { WwmHudConfigure(); });
-    o.AddFloat("HUD", "HudDistance", "Distance (m)", &c.hudDistance, 0.3f, 10.0f, 0.05f, 2, "How far away the HUD panel is.");
-    o.AddFloat("HUD", "HudWidth", "Width (m)", &c.hudWidth, 0.2f, 10.0f, 0.05f, 2, "Width of the HUD panel; its height follows the HUD's shape.");
-    o.AddFloat("HUD", "HudOffsetY", "Height offset (m)", &c.hudOffsetY, -2.0f, 2.0f, 0.01f, 2, "Up (+) or down (-) from eye level.");
-    o.AddBool("HUD", "AimHud", "Far HUD while aiming (LT + RT)", &c.aimHud,
-        "While LT and RT are held together (bow aim) the HUD panel moves out to the\ndistance below and grows with it, so it looks the same size: the crosshair\nthen sits at the target's depth instead of doubling in front of it.");
-    o.AddFloat("HUD", "AimHudDistance", "HUD distance while aiming (m)", &c.aimHudDistance, 1.0f, 50.0f, 0.5f, 1, "How far away the HUD panel is while aiming.");
+    o.AddFloat("HUD", "HudDistance", "HUD distance (m)", &c.hudDistance, 0.3f, 10.0f, 0.05f, 2, "How far away the HUD panel is.");
+    o.AddFloat("HUD", "HudWidth", "HUD width (m)", &c.hudWidth, 0.2f, 10.0f, 0.05f, 2, "Width of the HUD panel; its height follows the HUD's shape.");
+    o.AddFloat("HUD", "HudOffsetY", "HUD height (m)", &c.hudOffsetY, -2.0f, 2.0f, 0.01f, 2, "Up (+) or down (-) from eye level.");
     {   static std::string wm; wm = g_worldMarks == 0 ? "On the HUD panel" : g_worldMarks == 1 ? "On the enemy, far" : "On the enemy";
         o.AddChoice("HUD", "WorldMarks", "Enemy level marks / health bars", &wm, {"On the enemy", "On the enemy, far", "On the HUD panel"},
             "On the enemy: drawn into the picture of each eye, over the enemy and at its distance.\nOn the enemy, far: the same, but at a far distance for both eyes.\nOn the HUD panel: as before 0.10.49 (they slide when you turn your head).",
             [] { g_worldMarks = wm == "On the HUD panel" ? 0 : wm == "On the enemy, far" ? 1 : 2; LOGI("menu: enemy marks -> %s (WorldMarks %d)", wm.c_str(), g_worldMarks); }); }
+    o.AddBool("Aiming", "AimHud", "Far HUD while aiming (LT + RT)", &c.aimHud,
+        "While LT and RT are held together (bow aim) the HUD panel moves out to the\ndistance below and grows with it, so it looks the same size: the crosshair\nthen sits at the target's depth instead of doubling in front of it.");
+    o.AddFloat("Aiming", "AimHudDistance", "  its distance (m)", &c.aimHudDistance, 1.0f, 50.0f, 0.5f, 1, "How far away the HUD panel is while aiming.");
     {   static std::string aimWith; aimWith = c.aimWith == 1 ? "Head" : "Right stick";
-        o.AddChoice("HUD", "AimWith", "Aim with (while LT + RT held)", &aimWith, {"Right stick", "Head"},
+        o.AddChoice("Aiming", "AimWith", "Aim with", &aimWith, {"Right stick", "Head"},
             "Right stick: the game's own aiming.\nHead: while LT and RT are held the arrow goes where you look. The view stays\nwith your head, the mod steers the game's camera there with the right stick\nthe game reads, and your own right stick turns the view. The crosshair shows\nwhere the camera really points.",
             [] { g_config.aimWith = aimWith == "Head" ? 1 : 0; LOGI("menu: aim with -> %s", aimWith.c_str()); }); }
     {   static std::string steer; steer = c.aimSteer == 1 ? "Right stick" : "Mouse";
-        o.AddChoice("HUD", "AimSteer", "Head aim steers the camera by", &steer, {"Right stick", "Mouse"},
+        o.AddChoice("Aiming", "AimSteer", "  head aim turns the camera by", &steer, {"Right stick", "Mouse"},
             "How the mod turns the game's camera to where you look.\nRight stick: for playing with a gamepad. Set the game's controller\nsensitivity to maximum so the camera can keep up with your head.\nMouse: only for playing with keyboard and mouse. With a gamepad the game\nputs the bow away as soon as it sees mouse movement.",
             [] { g_config.aimSteer = steer == "Right stick" ? 1 : 0; LOGI("menu: head aim steering -> %s", steer.c_str()); }); }
     g_anchorStr = c.hudAnchor == 1 ? "Head" : "World";
-    auto& an = o.AddChoice("HUD", "HudAnchor", "Anchor", &g_anchorStr, {"World", "Head"},
+    auto& an = o.AddChoice("HUD", "HudAnchor", "HUD placement", &g_anchorStr, {"World", "Head"},
         "World: fixed in front of you (Recentre moves it). Head: follows your head.",
         [] { g_config.hudAnchor = g_anchorStr == "Head" ? 1 : 0; });
     an.choiceLabels = {"World (fixed)", "Head (follows)"};
     o.AddBool("HUD", "HudOnDesktop", "HUD on the monitor", &c.hudOnDesktop, "Also draw the HUD over the image on the monitor.");
-    o.AddAction("HUD", "Show / hide HUD panel (F10)", [] { XrToggleHud(); });
+    o.AddAction("HUD", "Show / hide the HUD panel (F10)", [] { XrToggleHud(); }, "Hides the HUD panel, or shows it again.");
+
+    // Menu panel itself
+    vrkit::menu::AddPlacementOptions(o, c.menu, "Menu panel");
 
     // Test switches: live, NOT saved (every start begins with the config.txt values)
+    const char* T = "Tests (only when asked)";
     static bool dFix, dPos, dGroups, dHist;
     dFix = g_fixCamPos != 0; dPos = g_patchPos != 0; dGroups = g_stereoGroups != 0; dHist = g_histSwap != 0;
     static bool dField; dField = g_camPosField != 0;
-    o.AddBool("Test", "", "Head position in the game camera", &dField,
+    o.AddBool(T, "", "Head position in the game camera", &dField,
         "CameraPositionField. The game's camera object gets the head-tracked position,\nso everything it draws follows head movement. Off = 0.9.12 behaviour.",
         [] { g_camPosField = dField ? 1 : 0; LOGI("menu: CameraPositionField -> %d", g_camPosField); });
-    o.AddBool("Test", "", "Camera position fix", &dFix,
+    o.AddBool(T, "", "Camera position fix", &dFix,
         "FixCameraPosition. The game's camera-position constant follows the head\n(lighting and shadows). Off = 0.9.8 behaviour.",
         [] { g_fixCamPos = dFix ? 1 : 0; LOGI("menu: FixCameraPosition -> %d", g_fixCamPos); });
-    o.AddBool("Test", "", "Right eye: own camera position", &dPos,
+    o.AddBool(T, "", "Right eye: own camera position", &dPos,
         "StereoPatchPosition. The right eye's camera position / camera matrices are\nmoved by the eye distance. Off = it keeps the left eye's.",
         [] { g_patchPos = dPos ? 1 : 0; LOGI("menu: StereoPatchPosition -> %d", g_patchPos); });
     static bool dAsp; dAsp = g_matchAspect != 0;
-    o.AddBool("Test", "", "Picture shape = headset view", &dAsp,
+    o.AddBool(T, "", "Picture shape = headset view", &dAsp,
         "MatchWindowAspect. Resizes the game window so the picture has the shape of\nthe headset's view. Off = shadows slide when the head turns.",
         [] { g_matchAspect = dAsp ? 1 : 0; LOGI("menu: MatchWindowAspect -> %d", g_matchAspect); });
     static bool dRel; dRel = g_relPure != 0;
-    o.AddBool("Test", "", "Right eye: no shift of camera-relative rows", &dRel,
+    o.AddBool(T, "", "Right eye: no shift of camera-relative rows", &dRel,
         "StereoRelRowsPure. On = grass / ground cover get their eye offset from the\ncamera position only. Off = 0.9.11 behaviour (moved twice, floats).",
         [] { g_relPure = dRel ? 1 : 0; LOGI("menu: StereoRelRowsPure -> %d", g_relPure); });
-    o.AddBool("Test", "", "Right eye: per-object matrices", &dGroups,
+    o.AddBool(T, "", "Right eye: per-object matrices", &dGroups,
         "StereoPatchGroups. Off = only objects drawn with the per-view rows move\nin the right eye (most of the scene loses its depth).",
         [] { g_stereoGroups = dGroups ? 1 : 0; LOGI("menu: StereoPatchGroups -> %d", g_stereoGroups); });
-    o.AddBool("Test", "", "Per-eye temporal history", &dHist,
+    o.AddBool(T, "", "Per-eye temporal history", &dHist,
         "StereoHistory. Each eye keeps its own copies of the textures the game\ncarries from frame to frame.",
         [] { g_histSwap = dHist ? 1 : 0; LOGI("menu: StereoHistory -> %d", g_histSwap); });
     static bool dShadow; dShadow = g_skipShadow != 0;
-    o.AddBool("Test", "", "Right eye: reuse the shadow maps", &dShadow,
+    o.AddBool(T, "", "Right eye: reuse the shadow maps", &dShadow,
         "StereoSkipShadowLists. The shadow maps are the same for both eyes: do not draw\nthem a second time. Saves GPU time. Off = drawn again for the right eye.",
         [] { g_skipShadow = dShadow ? 1 : 0; LOGI("menu: StereoSkipShadowLists -> %d", g_skipShadow); });
     static bool dCamLock; dCamLock = g_camLockFlat != 0;
-    o.AddBool("View", "CameraLockedFlat", "Flat screen for portrait scenes (creator, wardrobe)", &dCamLock,
+    o.AddBool("View", "CameraLockedFlat", "Flat screen for close-ups", &dCamLock,
         "The character creator films the character with a camera of its own through a long\nlens. In 3D that picture would hang in front of your face and ignore your head.\nOn: the mod notices that another camera than the world's draws the scene and\nshows it on the flat screen for as long as that lasts. Off: always 3D.",
         [] { g_camLockFlat = dCamLock ? 1 : 0; LOGI("menu: flat screen for portrait scenes -> %d", g_camLockFlat); })
         .visible = [] { return D12Active(); };
     {   static std::string combo; static const char* kCombo[4] = {"Off", "L3 + LT", "L3 + Start", "R3 + Back"};
         combo = kCombo[g_flatCombo >= 0 && g_flatCombo <= 3 ? g_flatCombo : 0];
-        o.AddChoice("View", "FlatToggleCombo", "Flat screen <-> 3D button combo", &combo, {"Off", "L3 + LT", "L3 + Start", "R3 + Back"},
+        o.AddChoice("View", "FlatToggleCombo", "Flat / 3D switch buttons", &combo, {"Off", "L3 + LT", "L3 + Start", "R3 + Back"},
             "Hold this combo for a third of a second to switch between the flat screen\nand 3D, for screens that look wrong in 3D. Pick one you do not press by\naccident in fights, or Off.",
             [] { for (int k = 0; k < 4; ++k) if (combo == kCombo[k]) g_flatCombo = k; LOGI("menu: flat screen combo -> %s", combo.c_str()); }); }
     static bool dEyeHist; dEyeHist = g_d12History >= 2;
-    o.AddBool("View", "PerEyeHistory", "Own shadow / lighting history per eye", &dEyeHist,
+    o.AddBool(T, "PerEyeHistory", "Own shadow / lighting history per eye", &dEyeHist,
         "Experimental, native mode, DirectX 12. The game smooths shadows and lighting over\nseveral frames. On: each eye continues from its own last frame. Off (default): both\neyes share one. No visible difference found so far; about 1 % slower when on.",
         [] { g_d12History = dEyeHist ? 2 : 1; LOGI("menu: per-eye history -> %d", g_d12History); })
         .visible = [] { return D12Active(); };
     static bool dEarly; dEarly = g_patchEarly != 0;
-    o.AddBool("Test", "", "Right eye: prepare during the left eye", &dEarly,
+    o.AddBool(T, "", "Right eye: prepare during the left eye", &dEarly,
         "StereoPatchEarly. The right eye's data is computed while the graphics card still\ndraws the left eye, not after it. Same picture, less idle time. Off = as before.",
         [] { g_patchEarly = dEarly ? 1 : 0; LOGI("menu: StereoPatchEarly -> %d", g_patchEarly); });
-    o.AddFloat("Test", "", "Eye separation scale", &g_stereoUnits, 0.0f, 4.0f, 0.25f, 2,
+    o.AddFloat(T, "", "Eye separation scale", &g_stereoUnits, 0.0f, 4.0f, 0.25f, 2,
         "StereoWorldUnitsPerMetre. 1 = real. 0 = both eyes identical (no depth).");
-    o.AddFloat("Test", "", "Culling margin", &g_cullMargin, 0.0f, 2.0f, 0.1f, 1,
+    o.AddFloat(T, "", "Culling margin", &g_cullMargin, 0.0f, 2.0f, 0.1f, 1,
         "CullFovMargin. Keep at 1.0. Other values make grass smear towards the\ncentre of the view (0 = the game's own flat-screen culling).");
-    // Menu panel itself
-    vrkit::menu::AddPlacementOptions(o, c.menu);
+    // 0.10.4x-0.10.51 switches (the author had them on the Debug page)
+    o.AddInt(T, "RightEyeMotionFix", "Native: right-eye DLSS motion fix", &fovdlss::g_camMv, 0, 4, 2,
+        "Native stereo with DLSS: 4 = the right eye gets its own motion vectors (camera motion +\nthe left eye's object motion), 2 = camera motion only, 0 = the game's vectors as before.");
+    o.AddInt(T, "RightEyeGrassFix", "Native: right eye reuses grass map", &g_grassFix, 0, 1, 1,
+        "1 = the right eye reuses the left eye's grass bending map (grass round the character is\nnot bent twice). 0 = off, as before.");
+    o.AddInt(T, "FrameCap", "Rebuild / alternate eye: cap game to headset rate", &g_frameCap, 0, 1, 1,
+        "1 = the game is held to the headset's refresh rate in these modes, so the GPU keeps room\nfor the headset's own frames (smoother; fpsVR shows the full rate). 0 = the game runs free.");
+    o.AddInt(T, "DlssPerEye", "Rebuild / alternate eye: DLSS history per eye", &g_dlssPerEye, 0, 1, 1,
+        "1 = each eye has its own DLSS instance and its motion vectors point into that eye's own\nlast frame. 0 = one shared instance with the game's vectors, to compare.");
+    o.AddInt(T, "FastAerSeamless", "Stereo rebuild: seamless infill edges", &g_aerSeamless, 0, 1, 1,
+        "1 = the seamless-edges pass (thin objects are not doubled, no outline where the rebuilt\narea meets the real picture). 0 = off, to compare.");
+    o.AddInt(T, "FastAerDebug", "Stereo rebuild: show rebuilt areas", &g_aerDebug, 0, 2, 1,
+        "1 = tint what was filled in: blue = from the eye's own last frame, orange = background\nmirrored in, green / yellow = seam pixels, red = nothing found. 2 = distance map.");
 
-    // Debug (last page): record what the headset shows, with full logging, for a problem report
+    o.AddInt(T, "XrNewFramesOnly", "Send only new frames to the headset", &g_xrNewOnly, 0, 1, 1,
+        "1 = a frame goes to the headset only when the game has drawn a new one: the Virtual Desktop\noverlay shows the game's real frame rate. 0 = every headset refresh (the overlay shows ~90).");
+    o.AddInt(T, "LoadingAsScreen", "Loading screens on a 16:9 screen", &g_loadAsScreen, 0, 1, 1,
+        "1 = loading pictures are shown on a flat 16:9 screen in the room, black around it. 0 = as the game draws them.");
+    o.AddInt(T, "LoadingStartFlat", "  3D starts on the 16:9 screen until gameplay", &g_loadStartFlat, 0, 1, 1,
+        "1 = when 3D starts (also in the middle of a load) the picture stays on the 16:9 screen until the\nloading screen is gone. 0 = 3D at once (the loading picture can pop into a square for a moment).");
+    o.AddInt(T, "LoadingBand", "  square loading picture: 16:9 middle only", &g_loadBand, 0, 2, 1,
+        "2 = any square flat picture (loads, the moment 3D starts) shows only its 16:9 middle.\n1 = loading screens only. 0 = the whole square.");
+    o.AddInt(T, "LoadingExitReadings", "  readings before leaving the load", &g_loadExitN, 1, 30, 1,
+        "How many pictures in a row must show the world (little loading UI) before 3D comes back.\nLower = quicker into the world, higher = safer against a flicker mid-load. Was 10.");
+    o.AddFloat(T, "LoadingExitCover", "  loading UI below this = world", &g_loadExitCover, 0.05f, 0.84f, 0.05f, 2,
+        "How little of the picture the loading UI may still cover to count as the world. Was 0.50.");
+    o.AddInt(T, "LoadingKeepWindow", "  window stays 16:9 until the load is over", &g_loadKeep, 0, 1, 1,
+        "1 = when 3D starts, the game window keeps its 16:9 shape until the loading screen is gone,\nthen a moment on the flat screen while it changes shape. 0 = the window changes shape at once.");
+    o.AddInt(T, "LoadingHoldWindow", "  keep the window 16:9 during loads (risky)", &g_loadHoldOn, 0, 1, 1,
+        "1 = the game window keeps its 16:9 shape while a loading screen is up, so the loading picture is not zoomed.\nTwo earlier tests froze the game with this on.");
+    o.AddInt(T, "ScreenInEyes", "Menus / title: screen drawn into the eyes", &g_screenInEyes, 0, 1, 1,
+        "1 = the title and menu screen is drawn into each eye's full picture (Virtual Desktop fix).\n0 = a separate screen layer, as before.");
+    o.AddInt(T, "Window3DInEyes", "3D screen drawn into the eyes", &g_winInEyes, 0, 1, 1,
+        "1 = the big 3D screen is drawn into each eye's full picture. 0 = per-eye screen layers.");
+
+    // Report a problem (last page): record what the headset shows, with full logging, for a problem report
     static std::wstring modDir = ModDir();
-    vrkit::record::RegisterMenuPage("Debug", modDir.c_str(), [] { LOGI("menu: 'Open the log folder and quit the game' - the game is ended on purpose"); },
+    vrkit::record::RegisterMenuPage("Report a problem", modDir.c_str(), [] { LOGI("menu: 'Open the log folder and quit the game' - the game is ended on purpose"); },
         [](const char* page) { vrkit::Options::Get().AddInt(page, "StatsIntervalSec", "Log statistics every (s)", &g_config.statsIntervalSec, 0, 120, 5,
                 "Seconds between performance lines in wwmvr.log (0 = off).");
-            { vrkit::Options::Get().AddInt(page, "FastAerSeamless", "Stereo Rebuild: seamless infill edges", &g_aerSeamless, 0, 1, 1,
-                "1 = the seamless-edges pass (thin objects are not doubled, no outline where the rebuilt\narea meets the real picture). 0 = off, to compare.");
-              vrkit::Options::Get().AddInt(page, "FrameCap", "AFR / Stereo Rebuild: cap game to headset rate", &g_frameCap, 0, 1, 1,
-                "1 = the game is held to the headset's refresh rate in these modes, so the GPU keeps room\nfor the headset's own frames (smoother; fpsVR shows the full rate). 0 = the game runs free.");
-              vrkit::Options::Get().AddInt(page, "DlssPerEye", "AFR / Stereo Rebuild: DLSS history per eye", &g_dlssPerEye, 0, 1, 1,
-                "1 = each eye has its own DLSS instance and its motion vectors point into that eye's own\nlast frame. 0 = one shared instance with the game's vectors, to compare.");
-              vrkit::Options::Get().AddInt(page, "RightEyeMotionFix", "Native: right-eye DLSS motion fix", &fovdlss::g_camMv, 0, 4, 2,
-                "Native stereo with DLSS: 4 = the right eye gets its own motion vectors (camera motion +\nthe left eye's object motion), 2 = camera motion only, 0 = the game's vectors as before.");
-              vrkit::Options::Get().AddInt(page, "RightEyeGrassFix", "Native: right eye reuses grass map", &g_grassFix, 0, 1, 1,
-                "1 = the right eye reuses the left eye's grass bending map (grass round the character is\nnot bent twice). 0 = off, as before.");
-              vrkit::Options::Get().AddInt(page, "FastAerDebug", "Stereo Rebuild: show rebuilt areas", &g_aerDebug, 0, 2, 1,
-                "1 = tint what was filled in: blue = from the eye's own last frame, orange = background\nmirrored in, green / yellow = seam pixels, red = nothing found. 2 = distance map."); }
-            vrkit::Options::Get().AddAction(page, "Write pictures (F11)", [] { g_dumpKey = true; LOGI("menu: dump requested"); },
+            vrkit::Options::Get().AddAction(page, "Save eye pictures (F11)", [] { g_dumpKey = true; LOGI("menu: dump requested"); },
             "Writes both eye images and the HUD image into the mod folder\n(dumpNN_*.bmp). Use it while the picture is wrong.");
-            vrkit::Options::Get().AddAction(page, "Write pictures of all menu pages", [] { g_menuShots = 1; LOGI("menu: pictures of all pages requested"); },
+            vrkit::Options::Get().AddAction(page, "Save pictures of this panel", [] { g_menuShots = 1; LOGI("menu: pictures of all pages requested"); },
             "Writes one picture per page of this panel, with the current settings, and\na copy of config.txt into recordings\\menus_<time> in the mod folder."); });
 }
 
@@ -394,6 +451,7 @@ void MenuOnPresent(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
         s.fontBody = { g_fontAlegreyaRegular, g_fontAlegreyaRegularSize };
         s.fontItalic = { g_fontAlegreyaItalic, g_fontAlegreyaItalicSize };
         s.fontTitle = { g_fontAlegreyaMedium, g_fontAlegreyaMediumSize };
+        menulook::Apply(vrkit::Options::Get(), s);   // square panel, sub-headings, mode buttons (menu_look.h)
         if (!vrkit::menu::Init(dev, ctx, s)) { g_failed = true; LOGE("settings menu: init failed"); return; }
         QueryPerformanceFrequency(&g_qpf); QueryPerformanceCounter(&g_last);
         LOGI("settings menu ready (hold L3+R3 or press Insert)");
@@ -447,8 +505,8 @@ void MenuOnPresent(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
             const int want = (hags && !follow && (now - t0 > 90000 || everFollowed)) ? 1 : 0;
             if (want != shown) {
                 shown = want;
-                vrkit::menu::core::SetBanner(want ? "WARNING: Hardware-accelerated GPU scheduling (HAGS) is ENABLED in Windows and the mod could not adapt to it here. This has caused missing 3D depth and a missing HUD. If you see that, turn HAGS off: Windows Settings > System > Display > Graphics > Default graphics settings, then restart the PC." : "");
-                if (hags) LOGI("HAGS is on: %s", want ? "the buffers behind the frame-generation plugin are not followed - warning on the panel" : "the mod follows the game's off-screen buffers - no warning");
+                // (no red banner across the panel: JJ had it removed 2026-12-06; the log line below still says it)
+                if (hags) LOGI("HAGS is on: %s", want ? "the buffers behind the frame-generation plugin are not followed (turning HAGS off may help)" : "the mod follows the game's off-screen buffers - no warning");
             }
         }
     }

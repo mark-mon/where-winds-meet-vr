@@ -5,6 +5,8 @@
 #pragma once
 #include <string>
 #include <functional>
+#include <utility>
+#include <vector>
 #include "vrkit_input.h"
 #include "vrkit_menu_theme.h"
 
@@ -15,9 +17,11 @@ struct Settings {
     unsigned texW = 1280, texH = 960;   // menu size (layout units = texture pixels for D3D11)
     float fontPx = 34.f;                // text size in layout units
     float fontOversample = 1.f;         // D3D9 backend: rasterise the font this much larger (the menu is scaled up when drawn)
-    float backgroundAlpha = 0.94f;      // panel opacity (1 = nothing behind the menu shows through)
+    float backgroundAlpha = 0.97f;      // panel opacity (1 = nothing behind the menu shows through)
     std::wstring configPath;            // where Options::Save writes on close (empty: not saved)
-    std::function<std::string()> statusLine;   // optional line under the title (fps, version...)
+    std::function<std::string()> statusLine;   // optional line under the title (fps, version...); painted skin: chips split at '|'
+    std::vector<std::pair<std::string, std::string>> pageNotes;   // painted skin: page name -> one line under its heading
+    std::string eyebrow;                // painted skin: small capitals above the title
     // Look. skin 0 = plain (rounded blue-grey panel, a Windows UI font). skin 1 = painted (vrkit_menu_skin) in the
     // colours of `theme`: make it look like the game's own interface. Optional TrueType data for the painted skin
     // (kept alive by the caller; the italic and title faces fall back to the body face, the body to Segoe UI).
@@ -49,6 +53,8 @@ int PageCount();
 int PageRows(int page);
 void GetCursor(int& page, int& sel);
 void SetCursor(int page, int sel);
+// Press menu buttons (input::Up / Down / Left / Right / Accept ...) as if from the pad - for offline previews and tests.
+void PressForTest(uint32_t buttons);
 } // namespace core
 
 } } // namespace vrkit::menu

@@ -23,7 +23,7 @@ namespace vrkit { namespace menu {
 
 struct Placement {
     float distance = 1.0f;   // metres in front of the eyes
-    float width = 0.75f;     // metres; the height follows the menu texture's aspect
+    float width = 0.85f;     // metres; the height follows the menu texture's aspect (square panel since 2026-12-06)
     float offsetY = -0.05f;  // metres, up (+) or down (-) from eye level
     int   anchor = 0;        // 0 = World (fixed where it opened), 1 = Head (follows the headset)
 };

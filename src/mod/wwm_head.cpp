@@ -87,12 +87,27 @@ float s_lastPos[3] = {};
 
 int g_symmetricFov = 1;   // config SymmetricFov
 bool HeadStereoActive() { return g_config.activeMode == Config::Native && g_stereoReplay != 0; }
+// The game camera is posed per eye (that eye's pose + lens) instead of the head centre: the DX11 replay (StereoReplay),
+// and in DX12 mode the alternate-eye modes (AFR, Stereo Rebuild) and the big 3D screen. StereoReplay is a DX11 key that
+// DX12 configs do not contain, so gating these on it alone left them without an eye label (hf.afrEye1 = 0): they fell
+// back to the flat screen unless "StereoReplay = 1" was added by hand. DX12 two-pass native stereo without the 3D screen
+// keeps the head-centre camera as before (its right eye is the replay's offset).
+extern int g_afr, g_win3d;
+bool HeadEyesActive() {
+    if (g_config.activeMode != Config::Native) return false;
+    if (g_stereoReplay != 0) return true;
+    return D12Active() && (g_afr != 0 || g_win3d != 0);
+}
 
 // Game thread, SetTransform of the main camera. Returns true with the head-posed transform in `out`.
 int g_debugGameEye = 0;
 // Alternate-eye rendering (RenderMode = AFR): the game's own pass renders the left eye in one game frame and the
 // right eye in the next; there is no second pass. The record of each frame says which eye it was.
 int g_afr = 0;
+// Big 3D screen (JJ 2026-12-05 rule: every 3D screen gets "Lean to look around", on by default)
+std::atomic<float> g_winPixScale{0.0f}; float g_winRes = 1.0f;   // WINSIZE: render height factor while the 3D screen is on (0 = off); config Window3DResolution
+float GameVFovDeg(); int g_winGameView = 1;   // WINGAMEFOV: config / live.txt Window3DGameView
+int g_win3d = 0, g_winLean = 1; float g_winDist = 2.5f, g_winWidth = 3.2f;
 float g_peekG[3], g_peekH[3]; bool g_peekOk = false;
 // positions of the last head-tracked frame: the game's own and the one given to the camera (diagnostic)
 bool HeadPeekPositions(const float*, float g[3], float h[3]) { if (!g_peekOk) return false; memcpy(g, g_peekG, 12); memcpy(h, g_peekH, 12); return true; }
@@ -279,6 +294,80 @@ bool HeadApplyTransform(const float* in, float* out) {
     // Symmetric frustum (SymmetricFov, default on): the game's deferred passes rebuild positions from depth as if
     // the frustum were centred; with a headset's off-centre eye frusta the shadows slide with the head. Both eyes
     // render the same centred frustum that covers both real ones; the headset layer is submitted with that FOV.
+    const XrView realViews[2] = {views[0], views[1]};   // the headset's real eyes (recentre, head record)
+    bool winNow = false; XrPosef winPose{}; float winTan[2][4] = {}, winSize[2] = {};
+    if (g_win3d && HeadEyesActive() && g_haveRef) {
+        // WINDOW: the seat = where the view was last recentred (head point + level heading). The screen stands g_winDist in
+        // front of it at eye height. Each virtual eye looks straight ahead along the seat heading from the real eye's
+        // position (lean on) or from the seat +- half the eye distance (lean off); its lens passes through the screen's edges.
+        const float W = g_winWidth, H = g_winWidth * 9.0f / 16.0f, D = g_winDist;
+        const float cy = std::cos(g_refYaw), sy = std::sin(g_refYaw);
+        auto toLocal = [&](float x, float y, float z) { return XrVector3f{cy * x + sy * z + g_refPos.x, y + g_refPos.y, -sy * x + cy * z + g_refPos.z}; };
+        const XrQuaternionf seatQ{0, std::sin(g_refYaw * 0.5f), 0, std::cos(g_refYaw * 0.5f)};
+        const float ipd = std::sqrt((views[1].pose.position.x - views[0].pose.position.x) * (views[1].pose.position.x - views[0].pose.position.x) +
+                                    (views[1].pose.position.y - views[0].pose.position.y) * (views[1].pose.position.y - views[0].pose.position.y) +
+                                    (views[1].pose.position.z - views[0].pose.position.z) * (views[1].pose.position.z - views[0].pose.position.z));
+        // WINGAMEFOV (hags15, JJ: "when it's running in the window, the game returns to its normal field of view"): the
+        // screen shows the game's OWN flat view - its vertical angle (BuildProjection input, GameVFovDeg; aiming zoom
+        // included), 16:9 - instead of the screen's own angle. The picture is a virtual window T*D wide at distance D
+        // (T = tan of half the game's horizontal angle); head lean is scaled room -> picture by k = T*D / (W/2), the eye
+        // offsets stay real (as the AC mods' set view angle). Window3DGameView 0 = the screen's own angle (true window).
+        float TV = 0.5f * H / D, k = 1.0f;
+        { const float gv = GameVFovDeg();
+          if (g_winGameView && gv > 10.0f && gv < 120.0f) { TV = tanf(gv * 0.5f * 0.01745329f); k = TV * D / (0.5f * H); } }
+        const float T = TV * 16.0f / 9.0f;
+        float cx = 0, cyy = 0, cz = 0;   // head centre in the seat frame (lean), scaled by k below
+        if (g_winLean) {
+            const float dx = 0.5f * (views[0].pose.position.x + views[1].pose.position.x) - g_refPos.x;
+            const float dy = 0.5f * (views[0].pose.position.y + views[1].pose.position.y) - g_refPos.y;
+            const float dz = 0.5f * (views[0].pose.position.z + views[1].pose.position.z) - g_refPos.z;
+            cx = cy * dx - sy * dz; cyy = dy; cz = sy * dx + cy * dz;
+        }
+        bool ok = true; float winTv = 0;
+        for (int e = 0; e < 2; ++e) {
+            float ex, ey, ez;
+            if (g_winLean) {   // the real eye in the seat frame = head centre x k + the eye's own offset
+                const float dx = views[e].pose.position.x - g_refPos.x, dy = views[e].pose.position.y - g_refPos.y, dz = views[e].pose.position.z - g_refPos.z;
+                ex = cy * dx - sy * dz; ey = dy; ez = sy * dx + cy * dz;
+                ex += (k - 1.0f) * cx; ey += (k - 1.0f) * cyy; ez += (k - 1.0f) * cz;
+            } else { ex = (e ? 0.5f : -0.5f) * ipd; ey = 0; ez = 0; }
+            const float dist = D + ez;
+            if (dist < 0.2f) { ok = false; break; }   // leaning through the screen
+            winTan[e][0] = (-T * D - ex) / dist; winTan[e][1] = (T * D - ex) / dist;
+            winTan[e][2] = (TV * D - ey) / dist;  winTan[e][3] = (-TV * D - ey) / dist;
+            views[e].pose.orientation = seatQ;
+            views[e].pose.position = toLocal(ex, ey, ez);
+            // WINFIXED (hags11, JJ: "moving around and warping with head movements"): the game renders ONE fixed,
+            // centred frustum that holds the screen from any eye within +-20 cm sideways, +-15 cm up/down and 35 cm
+            // forward of the seat; each eye's exact window (winTan) is cropped out of it by the XR thread. Before, the
+            // frustum was the eye's exact window made symmetric: its shape changed with every lean, the mod resized the
+            // game window to follow it every ~2 s (log 17:21:46-54), and picture / crop disagreed in between.
+            // WINSIZE (hags14): margins 15 cm sideways, 10 cm up/down, 30 cm forward (was 20 / 15 / 35) - fewer pixels.
+            // (margins in room metres, scaled by k like the lean: the frustum's SHAPE does not depend on the game's angle,
+            // so aiming zoom never resizes the game window)
+            const float dz = D - 0.30f * k > 0.3f ? D - 0.30f * k : 0.3f;
+            const float th = (T * D + 0.15f * k) / dz, tv = (TV * D + 0.10f * k) / dz;
+            views[e].fov = {-atanf(th), atanf(th), atanf(tv), -atanf(tv)};
+            winTv = tv;
+        }
+        if (ok) {
+            winNow = true; winPose.orientation = seatQ; winPose.position = toLocal(0, 0, -D); winSize[0] = W; winSize[1] = H;
+            static float s_said = 0; if (fabsf(s_said - (W * 7 + D)) > 1e-3f) { s_said = W * 7 + D;
+                LOGI("window: big 3D screen %.2f x %.2f m at %.2f m, lean %s, left eye tangents %.3f..%.3f x %.3f..%.3f", W, H, D, g_winLean ? "on" : "off",
+                     winTan[0][0], winTan[0][1], winTan[0][3], winTan[0][2]); }
+        } else { views[0] = realViews[0]; views[1] = realViews[1]; }
+        // WINSIZE (hags14, JJ: "not render anything more than what the flat game renders"): the game picture only has to
+        // fill the screen's angle at the headset's own sharpness, so its height = headset height x (this frustum's vertical
+        // tangent span / the headset eye's). render_res.cpp applies it (x Window3DResolution); ~2.4x fewer rows at 2.5 m.
+        // (with the game's own angle: the screen part (2 TV of the picture) must get the rows the PHYSICAL screen covers
+        // in the headset, H / D of tangent; the whole picture is tv / TV of that)
+        const float span = tanf(realViews[0].fov.angleUp) - tanf(realViews[0].fov.angleDown);
+        float kp = (ok && span > 0.2f && TV > 0.01f) ? (H / D) / span * (winTv / TV) : 0.0f;
+        g_winPixScale.store(kp > 1.0f ? 1.0f : kp, std::memory_order_relaxed);
+        { static float said = -1; if (ok && fabsf(said - TV) > 0.02f) { said = TV;
+            LOGI("window: screen shows %.1f x %.1f deg (%s), lean x%.2f, picture height x%.2f of the headset's", 2 * atanf(T) * 57.29578f, 2 * atanf(TV) * 57.29578f,
+                 k != 1.0f ? "the game's own view" : "the screen's own angle", k, kp); } }
+    } else g_winPixScale.store(0.0f, std::memory_order_relaxed);
     if (g_symmetricFov) {
         float h = 0, v = 0;
         for (int e = 0; e < 2; ++e) {
@@ -288,10 +377,11 @@ bool HeadApplyTransform(const float* in, float* out) {
         for (int e = 0; e < 2; ++e) views[e].fov = {-h, h, v, -v};
     }
 
+
     XrPosef head;
-    head.orientation = views[0].pose.orientation;
-    head.position = {(views[0].pose.position.x + views[1].pose.position.x) * 0.5f, (views[0].pose.position.y + views[1].pose.position.y) * 0.5f,
-                     (views[0].pose.position.z + views[1].pose.position.z) * 0.5f};
+    head.orientation = realViews[0].pose.orientation;
+    head.position = {(realViews[0].pose.position.x + realViews[1].pose.position.x) * 0.5f, (realViews[0].pose.position.y + realViews[1].pose.position.y) * 0.5f,
+                     (realViews[0].pose.position.z + realViews[1].pose.position.z) * 0.5f};
     {   // entering the world (the camera leaves the origin of the title / login screens): recentre. The first
         // recentre happens at the title screen, often before the headset is on the head (headset test 6: the
         // reference was at floor level, the whole game was seen from 2.5 m above the game camera).
@@ -305,7 +395,7 @@ bool HeadApplyTransform(const float* in, float* out) {
         LOGI("head: view recentred (yaw %.1f deg, pos %.2f %.2f %.2f m)", g_refYaw * 57.29578f, g_refPos.x, g_refPos.y, g_refPos.z);
     }
     const XrPosef layerPose = head;
-    const bool stereo = HeadStereoActive();
+    const bool stereo = HeadEyesActive();
     // pose the game camera renders with: the left eye (stereo) or the head centre (mono)
     // DebugGameEye = 1: the game's own pass renders the RIGHT eye's view. Its image (eye_left.bmp of a dump) is then
     // the ground truth for what the replay must produce as the right eye (same scene, live.txt switch between dumps).
@@ -332,7 +422,7 @@ bool HeadApplyTransform(const float* in, float* out) {
     if (Dot(Rl, R) < 0) Rl = Rl * -1.0f;   // keep the game's handedness
     if (!g_config.horizonLock) Ul = Norm(Cross(Fl, Rl)) * (Dot(Cross(Fl, Rl), U) < 0 ? -1.0f : 1.0f);
 
-    HeadAimStep(Rl, Ul, Fl, R, U, F, ApplyRecenter(head).orientation);   // head aim: the view keeps its own basis, the camera is steered
+    if (!winNow) HeadAimStep(Rl, Ul, Fl, R, U, F, ApplyRecenter(head).orientation);   // (not on the 3D screen: head turns never move the camera there)   // head aim: the view keeps its own basis, the camera is steered
     // head rotation in camera-local axes: the game's view space has the same axes as OpenXR's
     vm::Quat q{renderPose.orientation.x, renderPose.orientation.y, renderPose.orientation.z, renderPose.orientation.w};
     float r[9]; vm::QuatToMat3(q, r);       // column-vector: local' = r * local
@@ -349,6 +439,7 @@ bool HeadApplyTransform(const float* in, float* out) {
     hf.pose = layerPose; hf.fov = fov; hf.afrEye1 = afrEye + 1;
     { extern std::atomic<int> g_afrEyeNow; g_afrEyeNow.store(afrEye > 0 ? 1 : 0, std::memory_order_relaxed); }
     for (int e = 0; e < 2; ++e) { hf.eyePose[e] = views[e].pose; hf.eyeFov[e] = views[e].fov; }
+    if (winNow) { hf.window = true; hf.winPose = winPose; memcpy(hf.winSize, winSize, sizeof winSize); memcpy(hf.winTan, winTan, sizeof winTan); }
     {
         std::lock_guard<std::mutex> lk(g_m);
         hf.seq = ++g_seq;

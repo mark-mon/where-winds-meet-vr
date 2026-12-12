@@ -25,6 +25,12 @@ struct HeadFrame {
     float   eyeOff[2][3]; // eye position relative to the rendered head camera, game view space (cm)
     float   eyeRot[4 * 2]; // eye orientation relative to the head camera, game convention quaternion (x,y,z,w) per eye
     int     afrEye1;    // alternate-eye rendering: 1 = this game frame was rendered from the left eye, 2 = right; 0 = not AFR
+    // Big 3D screen (Window3D, docs/RECON.md "3D screen"): the eyes look through a screen in the room. eyePose/eyeFov are
+    // then the virtual eyes the frame was drawn with; the XR thread shows each eye's picture on the screen quad.
+    bool    window;
+    XrPosef winPose;           // the screen's centre and orientation in the XR LOCAL space
+    float   winSize[2];        // metres
+    float   winTan[2][4];      // each eye's screen edges as tangents (l, r, u, d) in its rendered frame
 };
 
 // Installs the view-matrix hook (call once at startup, after MinHook is initialised).

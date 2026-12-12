@@ -30,8 +30,8 @@ void StereoBackbufferSize(uint32_t& w, uint32_t& h);
 extern HWND g_gameWnd;
 extern int g_matchAspect;
 
-namespace {
 std::atomic<uint32_t> g_hmdW{0}, g_hmdH{0};      // recommended per-eye size from the OpenXR runtime
+namespace {
 std::atomic<int> g_fakeW{0}, g_fakeH{0};         // client size the game is told (0 = its real one)
 using PFN_GetClientRect = BOOL (WINAPI*)(HWND, LPRECT);
 PFN_GetClientRect o_GetClientRect = nullptr;
@@ -91,25 +91,42 @@ void Tell(HWND wnd, int w, int h) {   // make the game look at "its" client size
 
 // The real window gets the frustum's shape too, so the monitor picture is not distorted (and, in Game mode,
 // because the picture IS the window: the engine's lighting needs picture aspect = frustum aspect).
-void ShapeWindow(HWND wnd, float want, int gameW, int gameH, bool gameIsWindow) {
+bool ShapeWindow(HWND wnd, float want, int gameW, int gameH, bool gameIsWindow) {   // true = it has the shape
     static DWORD last = 0; static int tries = 0; static bool said = false;
     int cw = 0, ch = 0;
-    if (!RealClient(wnd, cw, ch) || cw < 200 || ch < 200) return;
+    if (!RealClient(wnd, cw, ch) || cw < 200 || ch < 200) return false;
     float have = gameIsWindow ? (float)gameW / (float)gameH : (float)cw / (float)ch;
-    if (fabsf(have / want - 1.0f) < 0.004f) { tries = 0; if (!said) { said = true; LOGI("camera: picture %dx%d has the headset frustum's shape (%.3f)", gameW, gameH, want); } return; }
+    if (fabsf(have / want - 1.0f) < 0.004f) { tries = 0; if (!said) { said = true; LOGI("camera: picture %dx%d has the headset frustum's shape (%.3f)", gameW, gameH, want); } return true; }
     DWORD now = GetTickCount();
-    if (now - last < 2500 || tries >= 6) return;
+    if (now - last < 2500 || tries >= 6) return false;
     last = now; tries++; said = false;
-    if (IsIconic(wnd)) return;
-    if (IsZoomed(wnd)) { ShowWindowAsync(wnd, SW_RESTORE); LOGI("camera: game window is maximised - restoring it to change its shape"); return; }
+    if (IsIconic(wnd)) return false;
+    if (IsZoomed(wnd)) { ShowWindowAsync(wnd, SW_RESTORE); LOGI("camera: game window is maximised - restoring it to change its shape"); return false; }
     RECT wr{};
-    if (!GetWindowRect(wnd, &wr)) return;
+    if (!GetWindowRect(wnd, &wr)) return false;
     int nw = cw, nh = ch;
     if (want < (float)cw / (float)ch) nw = ((int)lroundf(ch * want) + 1) & ~1; else nh = ((int)lroundf(cw / want) + 1) & ~1;
-    int ow = nw + (wr.right - wr.left - cw), oh = nh + (wr.bottom - wr.top - ch);
+    const int bw = wr.right - wr.left - cw, bh = wr.bottom - wr.top - ch;   // frame + title bar
+    // WINBIG (hags19, JJ: "the desktop window is still small"): the shape used to be made by SHRINKING one side only, so going
+    // square -> wide (the 3D screen) left a 1388x794 window. Now: the largest window of that shape that fits the monitor's work
+    // area (never larger than the monitor, VR_ESSENTIALS 4), moved back onto it if it would stick out.
+    bool move = false; int px = wr.left, py = wr.top;
+    {   MONITORINFO mi{sizeof mi};
+        if (GetMonitorInfoW(MonitorFromWindow(wnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+            const RECT& wa = mi.rcWork; const int aw = (wa.right - wa.left) - bw, ah = (wa.bottom - wa.top) - bh;
+            if (aw > 400 && ah > 300) {
+                nh = ah & ~1; nw = ((int)lroundf(nh * want)) & ~1;
+                if (nw > aw) { nw = aw & ~1; nh = ((int)lroundf(nw / want)) & ~1; }
+                if (px + nw + bw > wa.right || py + nh + bh > wa.bottom || px < wa.left || py < wa.top) {
+                    move = true; px = wa.left + ((wa.right - wa.left) - (nw + bw)) / 2; py = wa.top + ((wa.bottom - wa.top) - (nh + bh)) / 2; }
+            }
+        }
+    }
+    int ow = nw + bw, oh = nh + bh;
     // asynchronous: the window thread may be waiting for this thread
-    BOOL ok = SetWindowPos(wnd, nullptr, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    BOOL ok = SetWindowPos(wnd, nullptr, px, py, ow, oh, (move ? 0 : SWP_NOMOVE) | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     LOGI("camera: picture %dx%d (%.3f) does not have the headset frustum's shape (%.3f): game window client %dx%d -> %dx%d (%s, try %d)", gameW, gameH, have, want, cw, ch, nw, nh, ok ? "requested" : "refused", tries);
+    return false;
 }
 } // namespace
 
@@ -229,11 +246,31 @@ std::atomic<bool> g_limited{false}; std::atomic<int> g_gameW{0}, g_gameH{0};
 // Panel status: what the game really renders, and whether its own resolution setting is the limit.
 bool RenderResLimited(int& askedW, int& askedH, int& gotW, int& gotH) { askedW = g_fakeW.load(); askedH = g_fakeH.load(); gotW = g_gameW.load(); gotH = g_gameH.load(); return g_limited.load(); }
 void RenderResTick() {}
+// FLAT169 (JJ 2026-12-12: "should flat screen ... be cropped to 16:9? What was it in the original?"): the original left the
+// window in the 3D shape (near-square) and the game at the told size when Flat was chosen mid-game, so the flat screen
+// showed a tall square picture; with LoadingBand 2 it would be cropped. Now Flat gives the game its own window size back
+// and makes the window 16:9 again: the whole game picture, laid out for 16:9, nothing cut. Called on the flat path.
+void RenderResFlatRestore() {
+    HWND wnd = g_gameWnd; if (!wnd) return;
+    static DWORD last = 0; const DWORD now = GetTickCount(); if (now - last < 500) return; last = now;
+    if (g_fakeW.load()) {
+        g_fakeW = 0; g_fakeH = 0; int cw = 0, ch = 0;
+        if (RealClient(wnd, cw, ch)) { LOGI("render size: flat screen - back to the game window's own size %dx%d", cw, ch); Tell(wnd, cw, ch); }
+    }
+    if (g_matchAspect) ShapeWindow(wnd, 16.0f / 9.0f, 0, 0, false);
+}
 
 void RenderResCurrent(uint32_t& w, uint32_t& h) {
     // The scene is drawn straight into the swapchain back buffer, so that is the render size.
     StereoBackbufferSize(w, h);
 }
+
+
+// LOADHOLD (xr_runtime.cpp): the window and the game's picture have the eye shape (or shaping is off).
+std::atomic<bool> g_shapeOk{false};
+bool RenderResShapeReady() { return !g_matchAspect || g_shapeOk.load(); }
+bool LoadingHoldsWindow();
+bool LoadingJustReleased();   // QUICKEXIT
 
 bool RenderResOverride(int& w, int& h) { w = g_fakeW.load(); h = g_fakeH.load(); return w != 0; }
 
@@ -252,6 +289,11 @@ void RenderResOnProjection(int gameW, int gameH, const float ang[4]) {
         if (baseH >= 240.0f) {
             float s = g_config.renderScale;
             float hF = baseH * (s > 0.1f ? s : 1.0f);
+            {   // WINSIZE: the big 3D screen needs only its own angle's pixels (wwm_head.cpp); Window3DResolution 0 = full size (old)
+                extern std::atomic<float> g_winPixScale; extern float g_winRes;
+                const float k = g_winPixScale.load(std::memory_order_relaxed);
+                if (k > 0.05f && g_winRes > 0.05f) hF *= k * g_winRes;
+            }
             if (hF < 480.0f) hF = 480.0f;
             // The ceiling: both eyes go to the headset side by side in one texture, and a D3D texture is at most
             // 16384 wide = 8192 per eye (and 16384 high).
@@ -266,11 +308,18 @@ void RenderResOnProjection(int gameW, int gameH, const float ang[4]) {
     static DWORD lastChange = 0; static int pendW = -1, pendH = -1; static DWORD pendSince = 0;
     DWORD now = GetTickCount();
     { static DWORD said = 0; if (now - said >= 5000) { said = now; LOGI("render size: state: mode %d scale %.2f, wanted %dx%d, told %dx%d, game renders %dx%d, frustum shape %.3f, headset %ux%u, match window %d", (int)g_config.renderResMode, g_config.renderScale, wantW, wantH, g_fakeW.load(), g_fakeH.load(), gameW, gameH, aspect, g_hmdW.load(), g_hmdH.load(), g_matchAspect); } }
+    // LOADHOLD: no change of window shape or render size while a loading screen is up (the game would lay the
+    // loading picture out for the square window)
+    if (LoadingHoldsWindow()) {
+        g_shapeOk = false;
+        static DWORD saidHold = 0; if (now - saidHold >= 2000) { saidHold = now; LOGI("render size: window shape held while the loading screen is up (game renders %dx%d)", gameW, gameH); }
+        return;
+    }
     int curW = g_fakeW.load(), curH = g_fakeH.load();
     if (wantW != curW || wantH != curH) {
         // a slider being dragged changes the size many times: act when it has been still for a moment
         if (wantW != pendW || wantH != pendH) { pendW = wantW; pendH = wantH; pendSince = now; }
-        else if (now - pendSince >= 700 && now - lastChange >= 1500) {
+        else if ((now - pendSince >= 700 && now - lastChange >= 1500) || LoadingJustReleased()) {   // QUICKEXIT: no wait right after a load
             if (wantW) {
                 if (EnsureHooks(wnd)) {
                     g_fakeW = wantW; g_fakeH = wantH; lastChange = now;
@@ -297,7 +346,9 @@ void RenderResOnProjection(int gameW, int gameH, const float ang[4]) {
         static int saidW = 0, saidH = 0;
         if (saidW != curW || saidH != curH) { saidW = curW; saidH = curH; LOGW("render size: asked for %dx%d but the game renders %dx%d", curW, curH, gameW, gameH); }
     }
-    if (g_matchAspect) ShapeWindow(wnd, aspect, gameW, gameH, curW == 0);
+    const bool shaped = g_matchAspect ? ShapeWindow(wnd, aspect, gameW, gameH, curW == 0) : true;
+    const bool sized = wantW == 0 || (curW == wantW && curH == wantH && fabs(double(gameW) * curH - double(gameH) * curW) < 0.02 * double(curW) * curH);
+    g_shapeOk = shaped && sized;
 }
 
 } // namespace so6vr

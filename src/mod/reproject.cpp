@@ -50,6 +50,57 @@ float4 psMain(V i) : SV_Target {
 }
 )";
 
+// SCREENROOM (same constant layout): srcFov = (centre xyz, halfW), m0..m2 = eye orientation rows (eye -> space),
+// opts = (decode sRGB, halfH, -, -), dstFov = the eye's tangents; eye position in the w components of m0..m2.
+const char* kScreenPs = R"(
+cbuffer C : register(b0) { float4 scr; float4 dstFov; float4 m0; float4 m1; float4 m2; float4 opts; };
+Texture2D tex : register(t0);
+SamplerState samp : register(s0);
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+float3 SrgbToLinear(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+float4 psScreen(V i) : SV_Target {
+    float3 d = float3(lerp(dstFov.x, dstFov.y, i.uv.x), lerp(dstFov.z, dstFov.w, i.uv.y), -1);
+    float3 w = float3(dot(m0.xyz, d), dot(m1.xyz, d), dot(m2.xyz, d));
+    float3 o = float3(m0.w, m1.w, m2.w);
+    if (abs(w.z) < 1e-6) return float4(0, 0, 0, 1);
+    float t = (scr.z - o.z) / w.z;
+    if (t <= 0) return float4(0, 0, 0, 1);
+    float2 h = o.xy + t * w.xy - scr.xy;
+    float2 uv = float2(0.5 + 0.5 * h.x / scr.w, 0.5 - 0.5 * h.y / opts.y);
+    if (any(uv < 0) || any(uv > 1)) return float4(0, 0, 0, 1);
+    uv.y = lerp(opts.z, opts.w, uv.y);
+    float3 c = tex.SampleLevel(samp, uv, 0).rgb;
+    if (opts.x > 0.5) c = SrgbToLinear(c);
+    return float4(c, 1);
+}
+)";
+// WINDOWEYES (hags13, the AC mods' window_compose_eye): the big 3D screen drawn into one eye's full view. Same constant
+// layout: scr = the source rectangle (u0, u1, v0, v1) of this eye's screen part, m0..m2 = eye orientation rows (eye ->
+// SCREEN frame) with the eye position (in the screen frame) in w, dstFov = the eye's tangents, opts = (decode sRGB, half
+// width, half height, -). The screen lies in the screen frame's z = 0 plane, centred, facing +Z.
+const char* kWindowPs = R"(
+cbuffer C : register(b0) { float4 scr; float4 dstFov; float4 m0; float4 m1; float4 m2; float4 opts; };
+Texture2D tex : register(t0);
+SamplerState samp : register(s0);
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+float3 SrgbToLinear(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+float4 psWindow(V i) : SV_Target {
+    float3 d = float3(lerp(dstFov.x, dstFov.y, i.uv.x), lerp(dstFov.z, dstFov.w, i.uv.y), -1);
+    float3 w = float3(dot(m0.xyz, d), dot(m1.xyz, d), dot(m2.xyz, d));
+    float3 o = float3(m0.w, m1.w, m2.w);
+    if (abs(w.z) < 1e-6) return float4(0, 0, 0, 1);
+    float t = -o.z / w.z;
+    if (t <= 0) return float4(0, 0, 0, 1);
+    float2 h = o.xy + t * w.xy;
+    float2 uv = float2(0.5 + 0.5 * h.x / opts.y, 0.5 - 0.5 * h.y / opts.z);
+    if (any(uv < 0) || any(uv > 1)) return float4(0, 0, 0, 1);
+    uv = float2(lerp(scr.x, scr.y, uv.x), lerp(scr.z, scr.w, uv.y));
+    float3 c = tex.SampleLevel(samp, uv, 0).rgb;
+    if (opts.x > 0.5) c = SrgbToLinear(c);
+    return float4(c, 1);
+}
+)";
+
 struct Consts { float srcFov[4], dstFov[4], m0[4], m1[4], m2[4], opts[4]; };
 
 void QuatToMat(const XrQuaternionf& q, float r[9]) {
@@ -82,6 +133,13 @@ bool Reprojector::Init(ID3D11Device* dev) {
     bool ok = SUCCEEDED(dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs_)) &&
               SUCCEEDED(dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps_));
     Rel(vsb); Rel(psb);
+    {   ID3DBlob* sb = nullptr;
+        if (SUCCEEDED(compile(kScreenPs, strlen(kScreenPs), "screenroom", nullptr, nullptr, "psScreen", "ps_5_0", 0, 0, &sb, &err))) { dev->CreatePixelShader(sb->GetBufferPointer(), sb->GetBufferSize(), nullptr, &psScreen_); Rel(sb); }
+        else { LOGE("screen in the eyes: PS compile failed: %s", err ? (const char*)err->GetBufferPointer() : "?"); }
+        Rel(err);
+        if (SUCCEEDED(compile(kWindowPs, strlen(kWindowPs), "windoweyes", nullptr, nullptr, "psWindow", "ps_5_0", 0, 0, &sb, &err))) { dev->CreatePixelShader(sb->GetBufferPointer(), sb->GetBufferSize(), nullptr, &psWindow_); Rel(sb); }
+        else { LOGE("3D screen in the eyes: PS compile failed: %s", err ? (const char*)err->GetBufferPointer() : "?"); }
+        Rel(err); }
     D3D11_SAMPLER_DESC sd{};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -182,6 +240,91 @@ bool Reprojector::Draw(ID3D11DeviceContext* ctx, ID3D11Texture2D* src, ID3D11Tex
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->VSSetShader(vs_, nullptr, 0);
     ctx->PSSetShader(ps_, nullptr, 0);
+    ctx->PSSetShaderResources(0, 1, &srv);
+    ctx->PSSetSamplers(0, 1, &sampler_);
+    ctx->PSSetConstantBuffers(0, 1, &cb_);
+    ctx->Draw(3, 0);
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    ctx->PSSetShaderResources(0, 1, &nullSrv);
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    ctx->OMSetRenderTargets(1, &nullRtv, nullptr);
+    return true;
+}
+
+bool Reprojector::DrawScreen(ID3D11DeviceContext* ctx, ID3D11Texture2D* src, ID3D11Texture2D* dst, DXGI_FORMAT dstFormat,
+                             UINT x0, UINT w, UINT h, const XrFovf& eyeFov, const XrPosef& eyePose,
+                             const float centre[3], float halfW, float halfH, bool decodeSrgb, float v0, float v1) {
+    if (!ready_ || !psScreen_) return false;
+    ID3D11ShaderResourceView* srv = GetSrv(src);
+    ID3D11RenderTargetView* rtv = GetRtv(dst, dstFormat);
+    if (!srv || !rtv) return false;
+    float r[9]; QuatToMat(eyePose.orientation, r);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(ctx->Map(cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return false;
+    Consts* k = static_cast<Consts*>(map.pData);
+    k->srcFov[0] = centre[0]; k->srcFov[1] = centre[1]; k->srcFov[2] = centre[2]; k->srcFov[3] = halfW;
+    k->dstFov[0] = tanf(eyeFov.angleLeft); k->dstFov[1] = tanf(eyeFov.angleRight); k->dstFov[2] = tanf(eyeFov.angleUp); k->dstFov[3] = tanf(eyeFov.angleDown);
+    k->m0[0] = r[0]; k->m0[1] = r[1]; k->m0[2] = r[2]; k->m0[3] = eyePose.position.x;
+    k->m1[0] = r[3]; k->m1[1] = r[4]; k->m1[2] = r[5]; k->m1[3] = eyePose.position.y;
+    k->m2[0] = r[6]; k->m2[1] = r[7]; k->m2[2] = r[8]; k->m2[3] = eyePose.position.z;
+    k->opts[0] = decodeSrgb ? 1.0f : 0.0f; k->opts[1] = halfH; k->opts[2] = v0; k->opts[3] = v1;
+    ctx->Unmap(cb_, 0);
+    D3D11_VIEWPORT vp{float(x0), 0, float(w), float(h), 0, 1};
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    ctx->RSSetViewports(1, &vp);
+    ctx->RSSetState(rs_);
+    float bf[4] = {0, 0, 0, 0};
+    ctx->OMSetBlendState(bs_, bf, 0xffffffff);
+    ctx->OMSetDepthStencilState(ds_, 0);
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(vs_, nullptr, 0);
+    ctx->PSSetShader(psScreen_, nullptr, 0);
+    ctx->PSSetShaderResources(0, 1, &srv);
+    ctx->PSSetSamplers(0, 1, &sampler_);
+    ctx->PSSetConstantBuffers(0, 1, &cb_);
+    ctx->Draw(3, 0);
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    ctx->PSSetShaderResources(0, 1, &nullSrv);
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    ctx->OMSetRenderTargets(1, &nullRtv, nullptr);
+    return true;
+}
+
+bool Reprojector::DrawWindow(ID3D11DeviceContext* ctx, ID3D11Texture2D* src, ID3D11Texture2D* dst, DXGI_FORMAT dstFormat,
+                             UINT x0, UINT w, UINT h, const XrFovf& eyeFov, const XrPosef& eyePose, const XrPosef& screenPose,
+                             float halfW, float halfH, const float srcRect[4], bool decodeSrgb) {
+    if (!ready_ || !psWindow_) return false;
+    ID3D11ShaderResourceView* srv = GetSrv(src);
+    ID3D11RenderTargetView* rtv = GetRtv(dst, dstFormat);
+    if (!srv || !rtv) return false;
+    // the eye in the screen's frame: R = Rs^T Re, p = Rs^T (pe - ps)
+    float re[9], rs[9]; QuatToMat(eyePose.orientation, re); QuatToMat(screenPose.orientation, rs);
+    float r[9];
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) r[i * 3 + j] = rs[0 * 3 + i] * re[0 * 3 + j] + rs[1 * 3 + i] * re[1 * 3 + j] + rs[2 * 3 + i] * re[2 * 3 + j];
+    const float dp[3] = {eyePose.position.x - screenPose.position.x, eyePose.position.y - screenPose.position.y, eyePose.position.z - screenPose.position.z};
+    float p[3]; for (int i = 0; i < 3; ++i) p[i] = rs[0 * 3 + i] * dp[0] + rs[1 * 3 + i] * dp[1] + rs[2 * 3 + i] * dp[2];
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(ctx->Map(cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return false;
+    Consts* k = static_cast<Consts*>(map.pData);
+    for (int i = 0; i < 4; ++i) k->srcFov[i] = srcRect[i];
+    k->dstFov[0] = tanf(eyeFov.angleLeft); k->dstFov[1] = tanf(eyeFov.angleRight); k->dstFov[2] = tanf(eyeFov.angleUp); k->dstFov[3] = tanf(eyeFov.angleDown);
+    k->m0[0] = r[0]; k->m0[1] = r[1]; k->m0[2] = r[2]; k->m0[3] = p[0];
+    k->m1[0] = r[3]; k->m1[1] = r[4]; k->m1[2] = r[5]; k->m1[3] = p[1];
+    k->m2[0] = r[6]; k->m2[1] = r[7]; k->m2[2] = r[8]; k->m2[3] = p[2];
+    k->opts[0] = decodeSrgb ? 1.0f : 0.0f; k->opts[1] = halfW; k->opts[2] = halfH; k->opts[3] = 0;
+    ctx->Unmap(cb_, 0);
+    D3D11_VIEWPORT vp{float(x0), 0, float(w), float(h), 0, 1};
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    ctx->RSSetViewports(1, &vp);
+    ctx->RSSetState(rs_);
+    float bf[4] = {0, 0, 0, 0};
+    ctx->OMSetBlendState(bs_, bf, 0xffffffff);
+    ctx->OMSetDepthStencilState(ds_, 0);
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(vs_, nullptr, 0);
+    ctx->PSSetShader(psWindow_, nullptr, 0);
     ctx->PSSetShaderResources(0, 1, &srv);
     ctx->PSSetSamplers(0, 1, &sampler_);
     ctx->PSSetConstantBuffers(0, 1, &cb_);

@@ -47,6 +47,14 @@ static const char* kDefaultConfig =
     "# Hotkeys in game: F8 switches between Flat and this mode, F9 recentres the view.\n"
     "RenderMode = Native\n"
     "\n"
+    "# Big 3D screen: the game in 3D on a screen in the room, like a 3D TV (works with Native, AFR and Stereo Rebuild).\n"
+    "# Only the screen is drawn, so it runs much faster than the full view. Head turns never move the camera;\n"
+    "# with Window3DLean on, leaning in or to the side looks around the screen like a window.\n"
+    "Window3D = false\n"
+    "Window3DDistance = 2.5\n"
+    "Window3DWidth = 3.2\n"
+    "Window3DLean = true\n"
+    "\n"
     "# Resolution the game renders each eye at (also in the settings panel, View page):\n"
     "#   Game = the game window's size (per eye; the mod narrows the window to the headset's shape)\n"
     "#   Auto = the headset's recommended per-eye height (from SteamVR), independent of the monitor\n"
@@ -93,7 +101,7 @@ static const char* kDefaultConfig =
     "# --- Settings menu (Insert, or hold L3+R3) ---\n"
     "# Panel distance and width in metres, and height offset from eye level.\n"
     "MenuDistance = 1.0\n"
-    "MenuWidth = 0.75\n"
+    "MenuWidth = 0.85\n"
     "MenuOffsetY = -0.05\n"
     "# World = fixed in space where it opened (turn your head to read it), Head = follows your head.\n"
     "MenuAnchor = World\n"
@@ -356,6 +364,23 @@ bool LoadConfigPath(const std::wstring& path, bool createDefault) {
             else if (iv >= 0 && iv <= 3 && !val.empty() && isdigit((unsigned char)val[0])) g_config.renderMode = iv;
             else LOGW("config.txt line %d: RenderMode '%s' not recognised (use Flat, Native or AFR)", lineNo, val.c_str());
         }
+        else if (EqNoCase(key, "LoadingStartFlat")) { extern int g_loadStartFlat; g_loadStartFlat = bv ? 1 : 0; }   // LOADSTART: 3D starts on the flat 16:9 screen until gameplay shows
+        else if (EqNoCase(key, "LoadingAsScreen"))  { extern int g_loadAsScreen; g_loadAsScreen = bv ? 1 : 0; }   // LOADSCREEN: loading screen on the flat 16:9 screen
+        else if (EqNoCase(key, "LoadingExitReadings")) { extern int g_loadExitN; g_loadExitN = iv < 1 ? 1 : (iv > 30 ? 30 : iv); }   // QUICKEXIT
+        else if (EqNoCase(key, "LoadingExitCover")) { extern float g_loadExitCover; g_loadExitCover = fv < 0.05f ? 0.05f : (fv > 0.84f ? 0.84f : fv); }   // QUICKEXIT
+        else if (EqNoCase(key, "LoadingKeepWindow")) { extern int g_loadKeep; g_loadKeep = bv ? 1 : 0; }   // LOADKEEP: game window stays 16:9 until gameplay
+        else if (EqNoCase(key, "LoadingHoldWindow")) { extern int g_loadHoldOn; g_loadHoldOn = bv ? 1 : 0; }   // LOADHOLD (off: both hags9 runs with it hung)
+        else if (EqNoCase(key, "LoadingBand"))      { extern int g_loadBand; g_loadBand = iv < 0 ? 0 : (iv > 2 ? 2 : iv); }   // LOADSCREEN: square loading picture cropped to 16:9 (1) or whole (0)
+        else if (EqNoCase(key, "LoadingCover"))     { extern float g_loadCover; g_loadCover = fv < 0.3f ? 0.3f : (fv > 1.0f ? 1.0f : fv); }
+        else if (EqNoCase(key, "XrNewFramesOnly"))  { extern int g_xrNewOnly; g_xrNewOnly = bv ? 1 : 0; }   // VDFPS: headset frames only for new game pictures
+        else if (EqNoCase(key, "ScreenInEyes"))     { extern int g_screenInEyes; g_screenInEyes = bv ? 1 : 0; }   // SCREENROOM: title / flat screen drawn into the eyes (1) or a quad layer (0)
+        else if (EqNoCase(key, "Window3D"))         { extern int g_win3d; g_win3d = bv ? 1 : 0; }
+        else if (EqNoCase(key, "Window3DDistance")) { extern float g_winDist; g_winDist = fv < 0.8f ? 0.8f : (fv > 8.0f ? 8.0f : fv); }
+        else if (EqNoCase(key, "Window3DWidth"))    { extern float g_winWidth; g_winWidth = fv < 0.8f ? 0.8f : (fv > 10.0f ? 10.0f : fv); }
+        else if (EqNoCase(key, "Window3DLean"))     { extern int g_winLean; g_winLean = bv ? 1 : 0; }
+        else if (EqNoCase(key, "Window3DResolution")) { extern float g_winRes; g_winRes = fv < 0.0f ? 0.0f : (fv > 3.0f ? 3.0f : fv); LOGI("window: 3D screen resolution x%.2f%s", g_winRes, g_winRes < 0.05f ? " (off: full headset size)" : ""); }
+        else if (EqNoCase(key, "Window3DGameView")) { extern int g_winGameView; g_winGameView = bv ? 1 : 0; LOGI("window: 3D screen shows %s", bv ? "the game's own view" : "the screen's own angle"); }
+        else if (EqNoCase(key, "Window3DInEyes"))   { extern int g_winInEyes; g_winInEyes = bv ? 1 : 0; LOGI("window: 3D screen %s", bv ? "drawn into the eyes" : "as per-eye quad layers (old)"); }
         else if (EqNoCase(key, "RestoreCameraAfterPrepare")) g_config.restoreCameraAfterPrepare = bv;
         else if (EqNoCase(key, "WorldScale"))       g_config.worldScale = fv < 0.05f ? 0.05f : fv;
         else if (EqNoCase(key, "HorizonLock"))      g_config.horizonLock = bv;

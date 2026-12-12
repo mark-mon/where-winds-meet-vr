@@ -18,6 +18,7 @@
 #define XR_USE_GRAPHICS_API_D3D11
 #include <windows.h>
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <dxgi1_2.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
@@ -61,6 +62,52 @@ namespace so6vr {
 void HeadTrackRequestRecenter(); extern float g_fakePitchDeg, g_fakeMoveM; extern std::atomic<bool> g_dumpKey; extern std::wstring g_dumpDir; }   // config.cpp: DebugFakeHeadPitchDeg / DebugFakeHeadMoveM
 
 namespace so6vr {
+int g_screenInEyes = 1;      // SCREENROOM (config ScreenInEyes)
+// VDFPS (JJ 2026-12-06: "fix the misreporting in the Virtual Desktop overlay"; config / live XrNewFramesOnly, panel Tests):
+// 1 = a frame goes to the headset only when the game has a new picture, so VD's overlay shows the game's real rate and VD
+// does any in-between frames itself (reprojection / SSW). 0 = every refresh (the last picture repeated; overlay ~90).
+// Headset A/B hags9c: "both the same" -> default 1.
+int g_xrNewOnly = 1;
+HANDLE g_newFrameEvt = CreateEventW(nullptr, FALSE, FALSE, nullptr);   // VDFPS: set at every publish
+int g_winInEyes = 1;         // WINDOWEYES (config / live.txt Window3DInEyes): 3D screen drawn into the eyes (1) or per-eye quad layers (0)
+int g_loadStartFlat = 1;   // LOADSTART (config / live LoadingStartFlat), see LoadingFlatNow
+int g_loadAsScreen = 1; float g_loadCover = 0.85f;   // LOADSCREEN (config LoadingAsScreen / LoadingCover)
+int g_loadBand = 2;          // LOADSCREEN (config LoadingBand): a near-square loading picture shows only its 16:9 band (1, default: JJ 2026-12-12 "contain the loading screen within a 16:9 window with black all around it") or whole (0)
+// LOADHOLD: the window keeps its 16:9 shape while a loading screen is up (hags8, JJ: the switch to the square eye size
+// came 2 s BEFORE the loading screen ended, and the game then laid its loading picture out for the square window =
+// zoomed in). Until the first coverage reading arrives the window is held too (at most 8 s).
+bool RenderResShapeReady();   // render_res.cpp
+int g_loadHoldOn = 0;   // config LoadingHoldWindow (default 0 since hags9c: both hags9 runs hung, cause unknown)
+std::atomic<bool> g_loadHold{false}, g_coverSeen{false};
+// LOADKEEP (JJ 2026-12-12: "I don't want to trim a large square window. I want it maintained within that 16:9 before it
+// even pops out to a larger window"): when 3D (re)starts, the game window keeps its 16:9 shape (no reshape, no new render
+// size) until the loading screen is gone; then the flat screen stays until the window has the eye shape (max 5 s), then 3D.
+// Unlike LOADHOLD it re-arms at every 3D start, and the first ~1.5 s (before the first reading) is held as well.
+// render_res.cpp calls this every head-tracked frame. Config / live LoadingKeepWindow (default 1).
+int g_loadKeep = 1;
+std::atomic<unsigned long long> g_keepReleasedAt{0};   // QUICKEXIT: when LOADKEEP let the window go (render_res.cpp skips its wait)
+bool LoadingJustReleased() { const unsigned long long t = g_keepReleasedAt.load(); return t && GetTickCount64() - t < 3000; }
+int g_loadExitN = 4; float g_loadExitCover = 0.6f;   // QUICKEXIT: config / live LoadingExitReadings, LoadingExitCover (were 10 / 0.5)
+std::atomic<uint64_t> g_coverReadings{0};   // LOADKEEP: UI cover readings taken (any)
+bool g_loadState = false;   // LOADSCREEN: loading state (moved here from the anonymous namespace for LOADKEEP)
+bool LoadingHoldsWindow() {
+    if (g_loadAsScreen && g_loadKeep) {
+        static ULONGLONG last = 0, from = 0; static bool said = false, seen = false; static uint64_t readsAt = 0;
+        const ULONGLONG now = GetTickCount64();
+        if (now - last > 750) { from = now; said = false; seen = false; readsAt = g_coverReadings.load(); LOGI("loading screen: 3D starts - game window kept 16:9 until gameplay (LoadingKeepWindow)"); }
+        last = now;
+        if (g_loadState || g_coverReadings.load() > readsAt + 10) seen = true;   // loading seen, or 10 readings that were not loading   // no loading reading at all (the 3D paths not running yet): give up after 10 s
+        const bool keep = now - from < 1500 || (g_loadState && now - from < 60000) || (!seen && now - from < 10000);
+        if (!keep && !said) { said = true; g_keepReleasedAt = now; LOGI("loading screen: window released to the eye shape %.1f s after 3D started", double(now - from) / 1000.0); }
+        return keep;
+    }
+    if (!g_loadAsScreen || !g_loadHoldOn) return false;
+    if (g_loadHold.load()) return true;
+    if (g_coverSeen.load()) return false;
+    static ULONGLONG first = 0; const ULONGLONG now = GetTickCount64();
+    if (!first) first = now;
+    return now - first < 8000;
+}
 float GameVFovDeg();   // wwm_camera.cpp: the game's own vertical field of view for the main camera
 
 extern std::atomic<bool> g_aimHeld;   // wwm_head.cpp: LT + RT held
@@ -123,6 +170,7 @@ struct SlotMeta {
     bool      hud = false;    // this slot's HUD texture holds the frame's HUD (quad layer)
     HeadFrame hf{};
     uint64_t  seq = 0;
+    float     v0 = 0.0f, v1 = 1.0f;   // SCREENROOM: rows of the picture shown on the screen (LOADSCREEN: the 16:9 band)
 };
 struct SharedSet {
     UINT width = 0, height = 0;
@@ -159,6 +207,12 @@ SharedSet g_hudShared;
 std::atomic<uint32_t> g_hudPublishedGeneration{0};
 XrShared g_xh;
 XrSwapchain g_hudSwapchain = XR_NULL_HANDLE;
+// SCREENROOM (config ScreenInEyes, live, default 1): the flat screen (title, movies, menus without 3D) drawn into a
+// full-view stereo projection layer at its room position instead of a lone quad layer - Virtual Desktop warps and
+// shears lone quads (VR_ESSENTIALS §6 "Menus/loading/logos"; SKVR SCREENPAD, Batman City SCREENROOM).
+XrSwapchain g_scrSwapchain = XR_NULL_HANDLE; std::vector<XrSwapchainImageD3D11KHR> g_scrImages; UINT g_scrW = 0, g_scrH = 0; DXGI_FORMAT g_scrSrcFmt = DXGI_FORMAT_UNKNOWN, g_scrSwapFmt = DXGI_FORMAT_UNKNOWN;
+UINT g_recEyeW = 0, g_recEyeH = 0;   // the runtime's recommended eye size
+uint64_t s_scrFrames = 0, s_scrFail = 0;
 std::vector<XrSwapchainImageD3D11KHR> g_hudImages;
 UINT g_hudScW = 0, g_hudScH = 0;
 DXGI_FORMAT g_hudScFormat = DXGI_FORMAT_UNKNOWN;
@@ -314,7 +368,7 @@ int TryGetSystem() {
     if (XR_SUCCEEDED(p_xrEnumerateViewConfigurationViews(g_instance, g_system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &nv, nullptr)) && nv >= 1) {
         std::vector<XrViewConfigurationView> v(nv, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
         if (XR_SUCCEEDED(p_xrEnumerateViewConfigurationViews(g_instance, g_system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, nv, &nv, v.data())))
-            RenderResSetHmdRecommended(v[0].recommendedImageRectWidth, v[0].recommendedImageRectHeight);
+            { RenderResSetHmdRecommended(v[0].recommendedImageRectWidth, v[0].recommendedImageRectHeight); g_recEyeW = v[0].recommendedImageRectWidth; g_recEyeH = v[0].recommendedImageRectHeight; }
     }
     return 1;
 }
@@ -529,6 +583,215 @@ bool CreateHudSwapchain(UINT w, UINT h, DXGI_FORMAT srcFormat) {
     return true;
 }
 
+void DestroyScreenSwapchain() {
+    if (g_scrSwapchain) p_xrDestroySwapchain(g_scrSwapchain);
+    g_scrSwapchain = XR_NULL_HANDLE; g_scrImages.clear(); g_scrW = g_scrH = 0;
+}
+
+// LOADSCREEN (config LoadingAsScreen, live): a frame whose UI layer covers (almost) the whole picture - the loading
+// screen - goes to the flat room screen, cropped to its 16:9 band, instead of into the eyes (where the eye picture is
+// near-square and the world loads in around the edges). Coverage is measured on the GPU from the UI picture (alpha >
+// 0.9 on a 64 x 64 grid), read back two frames late. Enter at >= LoadingCover for 3 frames, leave below 0.5 for 10.
+ULONGLONG s_shapeWaitFrom = 0;   // LOADHOLD: when the loading screen ended (the window may still be changing shape)
+float g_uiCover = -1.0f; uint64_t s_loadFrames = 0, s_loadEnter = 0, s_coverOk = 0; float s_coverMax = 0.0f;
+namespace cover {
+ID3D11ComputeShader* cs = nullptr; ID3D11Buffer* buf = nullptr; ID3D11UnorderedAccessView* uav = nullptr; ID3D11Buffer* stage[3] = {};
+ID3D11Device* dev = nullptr; int frame = 0; bool failed = false;
+const char* kCs = R"(
+Texture2D<float4> ui : register(t0); RWByteAddressBuffer n : register(u0);
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+    uint w, h; ui.GetDimensions(w, h);
+    uint2 p = uint2((id.x * 2 + 1) * w / 128, (id.y * 2 + 1) * h / 128);
+    if (ui.Load(int3(p, 0)).a > 0.9) n.InterlockedAdd(0, 1);
+}
+)";
+bool Init(ID3D11Device* d) {
+    if (cs || failed) return cs != nullptr;
+    HMODULE comp = LoadLibraryW(L"d3dcompiler_47.dll"); auto compile = comp ? (pD3DCompile)GetProcAddress(comp, "D3DCompile") : nullptr;
+    ID3DBlob *b = nullptr, *err = nullptr;
+    if (!compile || FAILED(compile(kCs, strlen(kCs), "uicover", nullptr, nullptr, "main", "cs_5_0", 0, 0, &b, &err))) { LOGE("UI cover: compile failed %s", err ? (const char*)err->GetBufferPointer() : ""); if (err) err->Release(); failed = true; return false; }
+    bool ok = SUCCEEDED(d->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &cs)); b->Release();
+    D3D11_BUFFER_DESC bd{}; bd.ByteWidth = 16; bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS; bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    ok = ok && SUCCEEDED(d->CreateBuffer(&bd, nullptr, &buf));
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud{}; ud.Format = DXGI_FORMAT_R32_TYPELESS; ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; ud.Buffer.NumElements = 4; ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+    ok = ok && SUCCEEDED(d->CreateUnorderedAccessView(buf, &ud, &uav));
+    D3D11_BUFFER_DESC sd{}; sd.ByteWidth = 16; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    for (auto& s : stage) ok = ok && SUCCEEDED(d->CreateBuffer(&sd, nullptr, &s));
+    if (!ok) { LOGE("UI cover: resource creation failed"); failed = true; return false; }
+    dev = d; return true;
+}
+// This frame's UI picture in; the coverage of the one two frames ago out (-1 = none yet).
+float Measure(ID3D11DeviceContext* ctx, ID3D11Texture2D* ui) {
+    ID3D11Device* d = nullptr; ctx->GetDevice(&d); bool ok = d && Init(d); if (d) d->Release(); if (!ok || !ui) return -1.0f;
+    ID3D11ShaderResourceView* srv = nullptr;
+    D3D11_TEXTURE2D_DESC td{}; ui->GetDesc(&td);
+    if (!(td.BindFlags & D3D11_BIND_SHADER_RESOURCE) || FAILED(dev->CreateShaderResourceView(ui, nullptr, &srv))) return -1.0f;
+    const UINT zero[4] = {0, 0, 0, 0}; ctx->ClearUnorderedAccessViewUint(uav, zero);
+    ctx->CSSetShader(cs, nullptr, 0); ctx->CSSetShaderResources(0, 1, &srv); ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+    ctx->Dispatch(8, 8, 1);
+    ID3D11ShaderResourceView* ns = nullptr; ID3D11UnorderedAccessView* nu = nullptr;
+    ctx->CSSetShaderResources(0, 1, &ns); ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr); ctx->CSSetShader(nullptr, nullptr, 0);
+    srv->Release();
+    ctx->CopyResource(stage[frame % 3], buf);
+    float out = -1.0f;
+    if (frame >= 2) { D3D11_MAPPED_SUBRESOURCE m{}; if (SUCCEEDED(ctx->Map(stage[(frame - 2) % 3], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) { out = float(*(const uint32_t*)m.pData) / 4096.0f; ctx->Unmap(stage[(frame - 2) % 3], 0); } }
+    frame++;
+    return out;
+}
+} // namespace cover
+// Hysteresis on the measured coverage: true = show this frame as the loading screen.
+
+bool LoadingScreenNow(float c) {
+    static int above = 0, below = 0;
+    if (g_loadState && c >= 0) { static float said = -1; if (fabsf(c - said) > 0.05f) { said = c; LOGI("loading screen: cover %.0f %%", c * 100.0f); } }
+    if (c >= 0) { s_coverOk++; g_coverReadings++; if (c > s_coverMax) s_coverMax = c; g_uiCover = c; if (!g_coverSeen.exchange(true) && c < g_loadCover) s_shapeWaitFrom = GetTickCount64(); }
+    if (c >= g_loadCover) { above++; below = 0; } else if (c >= 0 && c < g_loadExitCover) { below++; above = 0; }
+    if (!g_loadState && above >= 3) { g_loadState = true; g_loadHold = true; s_loadEnter++; LOGI("loading screen: UI covers %.0f %% of the picture -> flat 16:9 screen (window shape held)", c * 100.0f); }
+    else if (g_loadState && below >= (g_loadExitN < 1 ? 1 : g_loadExitN)) { g_loadState = false; g_loadHold = false; s_shapeWaitFrom = GetTickCount64(); LOGI("loading screen: UI cover %.0f %% -> back to 3D once the window has the eye shape", c * 100.0f); }
+    return g_loadState;
+}
+bool g_forceFlatFrame = false;   // this Present: show d12Frame (game picture with UI) on the flat screen
+// One place for both 3D paths (native stereo and the alternate-eye modes): true = this frame goes to the flat 16:9 room
+// screen (a loading screen; or, with LoadingHoldWindow on, the wait until the window has the eye shape again).
+// LOADSTART (JJ 2026-12-12: "it was still popped into a square at some point during the game load"; hags7 log: 3D began
+// at 39.97 mid-load, the cover reading entered the loading state only at 41.2 = ~1.2 s of square 3D loading picture):
+// whenever 3D (re)starts after a pause of the 3D paths, start IN the loading state - the flat 16:9 screen - and leave it only
+// when the readings show gameplay (UI below 50 % for 10 readings), or after 3 s without any reading (no UI layer at all).
+// No window hold (both hags9 hangs had it), and no flat / 3D alternation: one switch to 3D, once.
+// (g_loadStartFlat: defined with the other LOADSCREEN globals)
+bool LoadingFlatNow(ID3D11DeviceContext* ctx, ID3D11Texture2D* ui) {
+    const float c = ui ? cover::Measure(ctx, ui) : -1.0f;   // no UI layer this frame = no reading (hags9: a 0 here released the window hold too early)
+    {   static ULONGLONG lastCall = 0, armedAt = 0; static bool readSinceArm = false;
+        const ULONGLONG now = GetTickCount64();
+        if (g_loadAsScreen && g_loadStartFlat && now - lastCall > 750 && !g_loadState) {
+            armedAt = now; readSinceArm = false; g_loadState = true;
+            LOGI("loading screen: 3D starts - flat 16:9 screen until the picture shows gameplay (LoadingStartFlat)");
+        }
+        lastCall = now;
+        if (c >= 0) readSinceArm = true;
+        if (armedAt && g_loadState && !readSinceArm && now - armedAt > 3000) {
+            g_loadState = false; armedAt = 0; LOGI("loading screen: no UI readings for 3 s after 3D started -> 3D");
+        }
+        if (armedAt && !g_loadState) { LOGI("loading screen: gameplay %.1f s after 3D started -> 3D", double(now - armedAt) / 1000.0); armedAt = 0; }
+    }
+    if (LoadingScreenNow(c) && g_loadAsScreen) { s_loadFrames++; return true; }
+    // LOADHOLD (LoadingHoldWindow, default off: both hags9 runs with it hung): after a load the flat screen stays until the
+    // window and the game's picture have the eye shape (max 5 s)
+    // LOADKEEP: flat until the released window has the eye shape (max 5 s), so 3D never shows a 16:9 picture
+    if (g_loadAsScreen && g_loadKeep && s_shapeWaitFrom && !RenderResShapeReady() && GetTickCount64() - s_shapeWaitFrom < 5000) {
+        static uint64_t waits = 0; if (!(waits++ % 30)) LOGI("loading screen: flat screen kept while the window takes the eye shape (%llu frames)", (unsigned long long)waits);
+        return true;
+    }
+    if (g_loadAsScreen && g_loadHoldOn && (!g_coverSeen.load() || (s_shapeWaitFrom && !RenderResShapeReady() && GetTickCount64() - s_shapeWaitFrom < 5000))) {
+        static uint64_t waits = 0; if (!(waits++ % 30)) LOGI("loading screen: flat screen kept while the window changes shape (%llu frames)", (unsigned long long)waits);
+        return true;
+    }
+    if (s_shapeWaitFrom) { LOGI("loading screen: window has the eye shape (%s) -> 3D", RenderResShapeReady() ? "ready" : "5 s timeout"); s_shapeWaitFrom = 0; }
+    return false;
+}
+
+void ApplyFakeHead(XrTime t, XrView* v, int n);
+// SCREENROOM: draw the slot's flat picture as a screen fixed in the room into both eyes of a projection layer.
+static bool EnsureScrSwapchain(UINT& ew, UINT& eh) {
+    ew = g_recEyeW ? g_recEyeW : 2048; eh = g_recEyeH ? g_recEyeH : 2048;
+    if (!g_scrSwapchain || g_scrW != 2 * ew || g_scrH != eh || g_scrSrcFmt != g_xs.format) {
+        DestroyScreenSwapchain();
+        DXGI_FORMAT fmt = PickSwapchainFormat(g_xs.format); if (fmt == DXGI_FORMAT_UNKNOWN) return false;
+        XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        ci.format = fmt; ci.sampleCount = 1; ci.width = 2 * ew; ci.height = eh; ci.faceCount = 1; ci.arraySize = 1; ci.mipCount = 1;
+        if (XR_FAILED(p_xrCreateSwapchain(g_session, &ci, &g_scrSwapchain))) { g_scrSwapchain = XR_NULL_HANDLE; return false; }
+        uint32_t n = 0; p_xrEnumerateSwapchainImages(g_scrSwapchain, 0, &n, nullptr);
+        g_scrImages.assign(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+        p_xrEnumerateSwapchainImages(g_scrSwapchain, n, &n, (XrSwapchainImageBaseHeader*)g_scrImages.data());
+        g_scrW = 2 * ew; g_scrH = eh; g_scrSrcFmt = g_xs.format; g_scrSwapFmt = fmt;
+        LOGI("XR screen-in-eyes swapchain %ux%u format %d (%u images)", g_scrW, g_scrH, fmt, n);
+    }
+    return true;
+}
+bool DrawScreenLayer(int slot, XrTime t, XrCompositionLayerProjection& proj, XrCompositionLayerProjectionView pv[2], float v0, float v1) {
+    if (!g_reproj.Ready() || !g_xs.tex[slot] || !g_xs.mutex[slot]) return false;
+    UINT ew = 0, eh = 0; if (!EnsureScrSwapchain(ew, eh)) return false;
+    XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO};
+    li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO; li.displayTime = t; li.space = g_space;
+    XrViewState vs{XR_TYPE_VIEW_STATE}; XrView v[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}; uint32_t nv = 0;
+    if (XR_FAILED(p_xrLocateViews(g_session, &li, &vs, 2, &nv, v)) || nv != 2 || !(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) return false;
+    ApplyFakeHead(t, v, 2);
+    uint32_t idx = 0;
+    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO}; XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = 100000000;
+    if (XR_FAILED(p_xrAcquireSwapchainImage(g_scrSwapchain, &ai, &idx))) return false;
+    bool ok = false;
+    if (XR_SUCCEEDED(p_xrWaitSwapchainImage(g_scrSwapchain, &wi)) && g_xs.mutex[slot]->AcquireSync(0, 20) == S_OK) {
+        const bool srgbDst = g_scrSwapFmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || g_scrSwapFmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        const float centre[3] = {0.0f, g_config.screenHeight, -g_config.screenDistance};
+        const float hw = 0.5f * g_config.screenWidth, hh = hw * (v1 - v0) * float(g_xs.height) / float(g_xs.width ? g_xs.width : 1);
+        ok = true;
+        for (int e = 0; e < 2 && ok; ++e)
+            ok = g_reproj.DrawScreen(g_xrContext, g_xs.tex[slot], g_scrImages[idx].texture, g_scrSwapFmt, e * ew, ew, eh, v[e].fov, v[e].pose, centre, hw, hh, srgbDst, v0, v1);
+        g_xs.mutex[slot]->ReleaseSync(0);
+    }
+    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    p_xrReleaseSwapchainImage(g_scrSwapchain, &ri);
+    if (!ok) return false;
+    for (int e = 0; e < 2; ++e) {
+        pv[e] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+        pv[e].pose = v[e].pose; pv[e].fov = v[e].fov;
+        pv[e].subImage.swapchain = g_scrSwapchain; pv[e].subImage.imageRect = {{(int32_t)(e * ew), 0}, {(int32_t)ew, (int32_t)eh}};
+    }
+    proj.space = g_space; proj.viewCount = 2; proj.views = pv;
+    return true;
+}
+
+// WINDOWEYES (hags13, JJ: the 3D screen "still moving around with head movements"; the AC mods' window_compose_eye): the
+// big 3D screen drawn INTO each eye of a full-view projection layer, from that eye's pose located at this refresh's display
+// time - a black room with the screen fixed in it. Before, each eye's picture went out as its own quad layer (eyeVisibility
+// LEFT / RIGHT): Virtual Desktop sheared / swam such per-eye quads with the head (Batman City SCREENROOM, OriVR, SKVR2).
+// The screen shows each eye's cropped picture (winTan inside eyeFov) - the same crop the quads used.
+
+uint64_t s_winEyeFrames = 0, s_winEyeFail = 0;
+bool DrawWindowLayer(int slot, XrTime t, const HeadFrame& hf, XrCompositionLayerProjection& proj, XrCompositionLayerProjectionView pv[2]) {
+    if (!g_reproj.Ready() || !g_xs.tex[slot] || !g_xs.mutex[slot] || !g_scWidth || !g_scHeight) return false;
+    UINT ew = 0, eh = 0; if (!EnsureScrSwapchain(ew, eh)) return false;
+    XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO};
+    li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO; li.displayTime = t; li.space = g_space;
+    XrViewState vs{XR_TYPE_VIEW_STATE}; XrView v[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}; uint32_t nv = 0;
+    if (XR_FAILED(p_xrLocateViews(g_session, &li, &vs, 2, &nv, v)) || nv != 2 || !(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) return false;
+    ApplyFakeHead(t, v, 2);
+    // each eye's screen part in the side-by-side picture (u over the whole width, v over the height)
+    float rect[2][4];
+    for (int e = 0; e < 2; ++e) {
+        const XrFovf& f = hf.eyeFov[e];
+        const float fl = tanf(f.angleLeft), fr = tanf(f.angleRight), fu = tanf(f.angleUp), fd = tanf(f.angleDown);
+        const float* tn = hf.winTan[e];
+        auto cl = [](float x) { return x < 0 ? 0.f : (x > 1 ? 1.f : x); };
+        rect[e][0] = (e + cl((tn[0] - fl) / (fr - fl))) * 0.5f; rect[e][1] = (e + cl((tn[1] - fl) / (fr - fl))) * 0.5f;
+        rect[e][2] = cl((fu - tn[2]) / (fu - fd));               rect[e][3] = cl((fu - tn[3]) / (fu - fd));
+    }
+    uint32_t idx = 0;
+    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO}; XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = 100000000;
+    if (XR_FAILED(p_xrAcquireSwapchainImage(g_scrSwapchain, &ai, &idx))) return false;
+    bool ok = false;
+    if (XR_SUCCEEDED(p_xrWaitSwapchainImage(g_scrSwapchain, &wi)) && g_xs.mutex[slot]->AcquireSync(0, 20) == S_OK) {
+        const bool srgbDst = g_scrSwapFmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || g_scrSwapFmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        ok = true;
+        for (int e = 0; e < 2 && ok; ++e)
+            ok = g_reproj.DrawWindow(g_xrContext, g_xs.tex[slot], g_scrImages[idx].texture, g_scrSwapFmt, e * ew, ew, eh, v[e].fov, v[e].pose,
+                                     hf.winPose, 0.5f * hf.winSize[0], 0.5f * hf.winSize[1], rect[e], srgbDst);
+        g_xs.mutex[slot]->ReleaseSync(0);
+    }
+    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    p_xrReleaseSwapchainImage(g_scrSwapchain, &ri);
+    if (!ok) return false;
+    for (int e = 0; e < 2; ++e) {
+        pv[e] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+        pv[e].pose = v[e].pose; pv[e].fov = v[e].fov;
+        pv[e].subImage.swapchain = g_scrSwapchain; pv[e].subImage.imageRect = {{(int32_t)(e * ew), 0}, {(int32_t)ew, (int32_t)eh}};
+    }
+    proj.space = g_space; proj.viewCount = 2; proj.views = pv;
+    if (s_winEyeFrames++ == 0) LOGI("window: 3D screen drawn into the eyes (%ux%u per eye, left part u %.3f..%.3f v %.3f..%.3f)", ew, eh, rect[0][0], rect[0][1], rect[0][2], rect[0][3]);
+    return true;
+}
+
 // XR thread: copy the slot's HUD into the HUD swapchain (new frames only).
 bool UpdateHudImage(int slot) {
     if (!SyncXrHud()) return false;
@@ -667,6 +930,7 @@ bool UpdateMenuImage() {
 void TearDownSession() {
     DestroySwapchain();
     DestroyHudSwapchain();
+    DestroyScreenSwapchain();
     DestroyMenuSwapchain();
     g_menu.xgen = 0;
     if (g_viewSpace) { p_xrDestroySpace(g_viewSpace); g_viewSpace = XR_NULL_HANDLE; }
@@ -881,6 +1145,13 @@ std::atomic<uint64_t> s_reprojected{0};
 
 void SubmitOneFrame() {
     StallCheck();   // stall.cpp: the game stopped presenting? -> call stacks into the log
+    if (g_xrNewOnly && g_newFrameEvt) {   // VDFPS: wait for the game's next picture (at most 100 ms: menus, pauses, loads)
+        static uint64_t seen = 0, waited = 0, timeouts = 0; static ULONGLONG said = 0;
+        if (g_latestSeq.load() == seen) { waited++; if (WaitForSingleObject(g_newFrameEvt, 100) != WAIT_OBJECT_0) timeouts++; }
+        seen = g_latestSeq.load();
+        const ULONGLONG now = GetTickCount64();
+        if (now - said >= 5000) { said = now; LOGI("xr thread: new game frames only (XrNewFramesOnly 1): waited for the game %llu times, %llu waits ran out (100 ms)", (unsigned long long)waited, (unsigned long long)timeouts); waited = timeouts = 0; }
+    }
     XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
     XrFrameState fs{XR_TYPE_FRAME_STATE};
     if (XR_FAILED(p_xrWaitFrame(g_session, &wi, &fs))) { Sleep(5); return; }
@@ -903,7 +1174,8 @@ void SubmitOneFrame() {
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerProjection proj{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     XrCompositionLayerProjectionView pv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
-    const XrCompositionLayerBaseHeader* layers[3] = {};
+    const XrCompositionLayerBaseHeader* layers[5] = {};
+    XrCompositionLayerQuad winQuad[2] = {{XR_TYPE_COMPOSITION_LAYER_QUAD}, {XR_TYPE_COMPOSITION_LAYER_QUAD}};
     XrCompositionLayerQuad menuQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerQuad hudQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     uint32_t layerCount = 0;
@@ -996,7 +1268,39 @@ void SubmitOneFrame() {
                 if (copied) {
                     if (meta.seq != lastSeq) { s_newFrames++; lastSeq = meta.seq; }
                     const XrRect2Di rect{{0, 0}, {(int32_t)g_scWidth, (int32_t)g_scHeight}};
-                    if (meta.stereo) {
+                    bool winEyes = false;
+                    if (meta.stereo && meta.hf.window && g_winInEyes) {
+                        winEyes = DrawWindowLayer(slot, fs.predictedDisplayTime, meta.hf, proj, pv);
+                        if (winEyes) { layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj); s_xrProj++; s_stereoFrames++; }
+                        else if (s_winEyeFail++ % 900 == 0) LOGW("window: drawing the 3D screen into the eyes failed (%llu) - per-eye quads this frame", (unsigned long long)s_winEyeFail);
+                    }
+                    if (winEyes) {
+                    } else if (meta.stereo && meta.hf.window) {
+                        // big 3D screen: each eye's picture, cropped to the screen's edges, on one quad per eye at the screen
+                        // (the compositor draws it from each real eye: exact window parallax, nothing head-locked)
+                        const int32_t ew = (int32_t)g_scWidth / 2, eh = (int32_t)g_scHeight;
+                        for (int e = 0; e < 2; ++e) {
+                            const XrFovf& f = meta.hf.eyeFov[e];
+                            const float fl = tanf(f.angleLeft), fr = tanf(f.angleRight), fu = tanf(f.angleUp), fd = tanf(f.angleDown);
+                            const float* t = meta.hf.winTan[e];
+                            auto cl = [](float v) { return v < 0 ? 0.f : (v > 1 ? 1.f : v); };
+                            const float u0 = cl((t[0] - fl) / (fr - fl)), u1 = cl((t[1] - fl) / (fr - fl));
+                            const float v0 = cl((fu - t[2]) / (fu - fd)), v1 = cl((fu - t[3]) / (fu - fd));
+                            int32_t x0 = (int32_t)lroundf(u0 * ew), x1 = (int32_t)lroundf(u1 * ew), y0 = (int32_t)lroundf(v0 * eh), y1 = (int32_t)lroundf(v1 * eh);
+                            if (x1 <= x0) x1 = x0 + 1; if (y1 <= y0) y1 = y0 + 1;
+                            winQuad[e].space = g_space;
+                            winQuad[e].eyeVisibility = e ? XR_EYE_VISIBILITY_RIGHT : XR_EYE_VISIBILITY_LEFT;
+                            winQuad[e].subImage.swapchain = g_swapchain;
+                            winQuad[e].subImage.imageRect = {{e * ew + x0, y0}, {x1 - x0, y1 - y0}};
+                            winQuad[e].pose = meta.hf.winPose;
+                            winQuad[e].size = {meta.hf.winSize[0], meta.hf.winSize[1]};
+                            layers[e] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&winQuad[e]);
+                        }
+                        static uint64_t s_winLog = 0; if (++s_winLog == 1 || s_winLog % 5400 == 0)
+                            LOGI("window: 3D screen frame %llu - left crop %d,%d %dx%d of %dx%d", (unsigned long long)s_winLog, winQuad[0].subImage.imageRect.offset.x, winQuad[0].subImage.imageRect.offset.y,
+                                 winQuad[0].subImage.imageRect.extent.width, winQuad[0].subImage.imageRect.extent.height, ew, eh);
+                        s_stereoFrames++;
+                    } else if (meta.stereo) {
                         const int32_t ew = (int32_t)g_scWidth / 2;
                         for (int e = 0; e < 2; ++e) {
                             pv[e].pose = meta.hf.eyePose[e];
@@ -1024,7 +1328,11 @@ void SubmitOneFrame() {
                         proj.views = pv;
                         layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
                         s_xrProj++;
+                    } else if (g_screenInEyes && DrawScreenLayer(slot, fs.predictedDisplayTime, proj, pv, meta.v0, meta.v1)) {   // SCREENROOM
+                        layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
+                        s_xrProj++; s_scrFrames++;
                     } else {
+                        if (g_screenInEyes) s_scrFail++;
                         quad.space = g_space;
                         quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
                         quad.subImage.swapchain = g_swapchain;
@@ -1035,7 +1343,7 @@ void SubmitOneFrame() {
                         layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
                         s_xrQuad++;
                     }
-                    layerCount = 1;
+                    layerCount = (meta.stereo && meta.hf.window && !winEyes) ? 2 : 1;
                     // HUD panel over the 3D view (head-tracked frames only).
                     if (meta.hud && (meta.mono || meta.stereo) && g_hudVisible.load()) {
                         static uint64_t lastHudSeq = 0;
@@ -1046,8 +1354,14 @@ void SubmitOneFrame() {
                             hudQuad.subImage.swapchain = g_hudSwapchain;
                             hudQuad.subImage.imageRect = {{0, 0}, {(int32_t)g_hudScW, (int32_t)g_hudScH}};
                             { const float hw = g_config.hudWidth * HudAimScale(); hudQuad.size = {hw, hw * float(g_hudScH) / float(g_hudScW)}; }
-                            layers[1] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hudQuad);
-                            layerCount = 2;
+                            if (meta.hf.window) {   // big 3D screen: the HUD lies on the screen, 2 cm in front of it, the screen's width
+                                const XrQuaternionf& q = meta.hf.winPose.orientation;   // pure yaw: back axis = (2(xz+wy), 0, 1-2(x^2+y^2))
+                                const float bx = 2 * (q.x * q.z + q.w * q.y), bz = 1 - 2 * (q.x * q.x + q.y * q.y);
+                                hudQuad.space = g_space; hudQuad.pose = meta.hf.winPose;
+                                hudQuad.pose.position.x += bx * 0.02f; hudQuad.pose.position.z += bz * 0.02f;
+                                const float hw = meta.hf.winSize[0]; hudQuad.size = {hw, hw * float(g_hudScH) / float(g_hudScW)};
+                            }
+                            layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hudQuad);
                             s_hudLayers++;
                         }
                     }
@@ -1263,6 +1577,7 @@ void XrOnPresent(IDXGISwapChain* sc) {
             DumpEyeBmp(g_gameContext, pubEye[0], (ModDir() + (seq ? L"\\eye_left_2.bmp" : L"\\eye_left.bmp")).c_str(), false); DumpEyeBmp(g_gameContext, pubEye[1], (ModDir() + (seq ? L"\\eye_right_2.bmp" : L"\\eye_right.bmp")).c_str(), false);
             LOGI("d12 stereo: dump.now -> eye pictures%s (eye %d drawn, the other %s)", seq ? " _2" : "", E, pubEye[1 - E] != eye[1 - E] ? "rebuilt" : "its last frame");
             if (g_afr == 2 && !seq) { seq = 1; g_aerDumpNow = true; } else seq = 0; }
+        if (LoadingFlatNow(g_gameContext, afrHud)) { g_forceFlatFrame = true; goto flatScreen; }   // LOADSCREEN
         D12KeyDump(pubEye[0], pubEye[1], afrHud);
         XrPublishStereo(pubEye[0], pubEye[1], pub, afrHud);
         g_stereoPublished = false;   // (the flag is for the D3D11 order of calls)
@@ -1290,23 +1605,27 @@ void XrOnPresent(IDXGISwapChain* sc) {
                 }
             }
             D12KeyDump(eyeL, eyeR, hudTex, d12Frame);
+            if (LoadingFlatNow(g_gameContext, hudTex)) { g_forceFlatFrame = true; goto flatScreen; }   // LOADSCREEN
             { LARGE_INTEGER tP; QueryPerformanceCounter(&tP); XrPublishStereo(eyeL, eyeR, hf, hudTex); s_tPub += Ms(tP); } g_stereoPublished = false; return;
         }
     }
     if (D12Active()) D12HudDiscard();
     if (d12Frame && g_config.activeMode == Config::Flat) D12KeyDump(nullptr, nullptr, nullptr, d12Frame);   // flat screen: the dump writes the game's picture (dumpNN_monitor.bmp) and the UI draw trace
-    if (g_stereoPublished.exchange(false)) return; // native stereo already handed over this frame's eyes
+flatScreen:
+    if (g_stereoPublished.exchange(false) && !g_forceFlatFrame) return; // native stereo already handed over this frame's eyes
     // Native stereo: a frame without stereo eyes right after stereo ones (a skipped stereo frame, a loading or
     // transition frame) is not shown; the headset keeps the last stereo frame. Only when stereo has stopped
     // for a moment (title, menus, flat mode) does the flat image take over. Switching every frame would
     // reallocate the shared textures back and forth between the two sizes.
     const bool d12Stereo = D12Active() && (g_config.activeMode == Config::Native || g_config.activeMode == Config::AER);
-    if ((g_config.activeMode == Config::Native || d12Stereo) && GetTickCount64() - g_lastStereoTick.load() < 750) { s_flatHeld++; return; }
+    const bool forced = g_forceFlatFrame; g_forceFlatFrame = false;
+    if (!forced && (g_config.activeMode == Config::Native || d12Stereo) && GetTickCount64() - g_lastStereoTick.load() < 750) { s_flatHeld++; return; }
     // DX12 native / alternate-eye mode and no 3D picture for this frame (a movie, a screen the game shows from a
     // cached picture): show it on the flat screen, like the title. Until 0.10.20 it went out as one picture for
     // both eyes filling the whole view - "a very large flat screen" (headset test, intro movie / character creator).
     if (d12Stereo) mono = false;
     if (!g_running.load()) return; // nobody to hand frames to
+    { void RenderResFlatRestore(); if (g_config.activeMode == Config::Flat) RenderResFlatRestore(); }   // FLAT169
 
     ID3D11Texture2D* back = nullptr;
     ID3D11Texture2D* monoFrame = NativeTakeMonoFrame();
@@ -1337,11 +1656,20 @@ void XrOnPresent(IDXGISwapChain* sc) {
             std::lock_guard<std::mutex> lk(g_metaMutex);
             g_meta[slot].mono = mono;
             g_meta[slot].stereo = false;
+            {   // LOADSCREEN: the loading screen's 16:9 band of the near-square picture (LoadingBand 1)
+                float v0 = 0.0f, v1 = 1.0f;
+                // LOADBAND2 (JJ 2026-12-12: "fine at the start, then pops out to a larger square window, then crops in to 16:9"): the
+                // frames between the title and the first 3D frame (window already square) went out whole. 2 = every flat
+                // picture taller than 16:9 (only a reshaped 3D window makes one), 1 = forced loading frames only, 0 = off.
+                if ((forced ? g_loadBand >= 1 : (g_loadBand >= 2 && !mono && g_config.activeMode != Config::Flat)) && bd.Height > bd.Width * 9 / 16) { const float band = float(bd.Width) * 9.0f / 16.0f / float(bd.Height); v0 = 0.5f - 0.5f * band; v1 = 0.5f + 0.5f * band; }
+                g_meta[slot].v0 = v0; g_meta[slot].v1 = v1;
+            }
             g_meta[slot].hud = hasHud;
             if (mono) g_meta[slot].hf = hf;
             g_meta[slot].seq = g_latestSeq.fetch_add(1) + 1;
         }
         g_latestSlot = slot;
+        if (g_newFrameEvt) SetEvent(g_newFrameEvt);
         s_published++;
     } else {
         s_copySkipped++;
@@ -1378,6 +1706,7 @@ void XrPublishStereo(ID3D11Texture2D* left, ID3D11Texture2D* right, const HeadFr
         g_meta[slot].seq = g_latestSeq.fetch_add(1) + 1;
     }
     g_latestSlot = slot;
+    if (g_newFrameEvt) SetEvent(g_newFrameEvt);
     s_published++;
     g_stereoPublished = true;
     g_lastStereoTick.store(GetTickCount64());
@@ -1480,6 +1809,8 @@ void XrDescribe(char* buf, size_t size) {
              g_displayPeriod.load() > 0 ? 1e9 / double(g_displayPeriod.load()) : 0.0, g_scWidth, g_scHeight);
 }
 void XrReport(char* buf, size_t size) {
+    { static uint64_t l0 = 0; LOGI("loading screen: UI cover now %.2f, max %.2f (%llu readings), state %s, entered %llu, frames shown flat %llu (LoadingAsScreen %d, LoadingCover %.2f)", g_uiCover, s_coverMax, (unsigned long long)s_coverOk, g_loadState ? "LOADING" : "3D", (unsigned long long)s_loadEnter, (unsigned long long)(s_loadFrames - l0), g_loadAsScreen, g_loadCover); l0 = s_loadFrames; s_coverMax = 0; s_coverOk = 0; }
+    { static uint64_t a0 = 0, b0 = 0; if (s_scrFrames != a0 || s_scrFail != b0) { LOGI("xr thread: screen in the eyes %llu frames, %llu fell back to the quad (ScreenInEyes %d)", (unsigned long long)(s_scrFrames - a0), (unsigned long long)(s_scrFail - b0), g_screenInEyes); a0 = s_scrFrames; b0 = s_scrFail; } }
     snprintf(buf, size, "xr thread: %llu headset frames (%llu head-tracked [%llu stereo], %llu flat, %llu empty, %llu mod-reprojected), %llu new game frames shown, HUD panel %llu (updates %llu) | game frames published %llu, skipped %llu, flat held back %llu",
              (unsigned long long)s_xrFrames.exchange(0), (unsigned long long)s_xrProj.exchange(0), (unsigned long long)s_stereoFrames.exchange(0),
              (unsigned long long)s_xrQuad.exchange(0), (unsigned long long)s_xrEmpty.exchange(0),
