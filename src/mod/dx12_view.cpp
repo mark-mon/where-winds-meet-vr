@@ -17,6 +17,8 @@
 #include <unordered_set>
 #include <unordered_map>
 #include <algorithm>
+#include <thread>
+#include <condition_variable>
 #include "hook_util.h"
 #include "log.h"
 #include "safe_mem.h"
@@ -105,7 +107,9 @@ struct BufUse { uint8_t* cpu; UINT64 va, size, lo, hi;
                 // Copy of the bound part, taken when the game SUBMITS the lists (D12ViewSnapshot). At Present the game's
                 // memory can already hold the next frame: its worker threads record ahead and reuse the pages of a
                 // frame the GPU has finished (garbage "views" in the log, single-frame flashes in the right eye).
-                std::vector<uint8_t> snap; UINT64 slo = 0, send = 0; bool dirty = true; };
+                std::vector<uint8_t> snap; UINT64 slo = 0, send = 0; bool dirty = true;
+                UINT64 nlo = ~UINT64(0);   // 0.10.58: lowest offset bound by lists executed since the last copy (D12SnapIncremental)
+              };
 // The part of a buffer the right eye needs: from the lowest bound offset to the end of what the highest bind can
 // read. A bind names only the start of its block; a block can be as long as 64 KB (skinning palettes, instance
 // arrays). The game's constant pages are 64 KB: those are taken to their end. (Before 0.10.19: 8 KB behind the
@@ -227,11 +231,56 @@ void D12StreamCopy(uint8_t* dst, const uint8_t* src, size_t n);   // dx12_bridge
 void D12ViewWantSnapshots(bool on) { g_snapWanted.store(on, std::memory_order_relaxed); }
 // ExecuteCommandLists hook, after D12ViewOnExecute for every list of the call and before the lists are submitted:
 // copy what these lists bound (the buffers whose bound span is new or has grown).
+// 0.10.58 test switches (Tests page, live; user 2026-12-12: 25 fps with GPU ~50 % and CPU ~25 % - the log showed 14-27 ms per
+// frame of these copies on the render thread, ~20 MB per frame while the lists bind ~7.6 MB, buffers copied again and again):
+//   D12SnapIncremental 1: when a later submit of the frame binds a buffer again, copy only from the lowest newly bound offset
+//     to the end (the part before it was written before the earlier copy; the game fills its pages front to back).
+//   D12SnapThreads N >= 2: the copies are cut into 256 KB pieces and done on N threads (the render thread + N-1 helpers).
+//   D12Snapshot is read here too, so it can be switched live (0 = the right eye copies out at Present, as before 0.10.19).
+int g_snapInc = 0, g_snapThreads = 0;
+extern int g_d12Snap;   // dx12_bridge.cpp
+std::atomic<uint64_t> s_snapSavedBytes{0}, s_snapJobs{0};
+struct SnapJob { uint8_t* dst; const uint8_t* src; size_t n; };
+struct SnapPool {
+    std::vector<std::thread> th; std::mutex mu; std::condition_variable cv, done;
+    uint64_t gen = 0; int busy = 0; const std::vector<SnapJob>* jobs = nullptr; std::atomic<size_t> next{0}; int use = 0;
+};
+SnapPool* g_sp = nullptr;
+void SnapWork(SnapPool& p) {
+    for (;;) { const size_t k = p.next.fetch_add(1); if (k >= p.jobs->size()) break; const SnapJob& j = (*p.jobs)[k]; D12StreamCopy(j.dst, j.src, j.n); }
+}
+void SnapRun(const std::vector<SnapJob>& jobs, int threads) {
+    if (threads < 2 || jobs.size() < 2) { for (auto& j : jobs) D12StreamCopy(j.dst, j.src, j.n); return; }
+    if (threads > 8) threads = 8;
+    if (!g_sp) g_sp = new SnapPool();
+    SnapPool& p = *g_sp;
+    while ((int)p.th.size() < threads - 1) {   // helpers are made once and kept (lowering the number leaves the extra ones idle)
+        const int idx = (int)p.th.size();
+        uint64_t start; { std::lock_guard<std::mutex> l(p.mu); start = p.gen; }   // a new helper waits for the NEXT round only
+        p.th.emplace_back([idx, start] {
+            SetThreadDescription(GetCurrentThread(), L"wwmvr snapshot copy");
+            SnapPool& q = *g_sp; uint64_t seen = start;
+            for (;;) {
+                int use;
+                { std::unique_lock<std::mutex> l(q.mu); q.cv.wait(l, [&] { return q.gen != seen; }); seen = q.gen; use = q.use; }
+                if (idx < use - 1) SnapWork(q);
+                { std::lock_guard<std::mutex> l(q.mu); if (--q.busy == 0) q.done.notify_one(); }
+            }
+        });
+        LOGI("d12 snapshot: copy helper thread %d started", idx + 1);
+    }
+    { std::lock_guard<std::mutex> l(p.mu); p.jobs = &jobs; p.next = 0; p.use = threads; p.busy = (int)p.th.size(); ++p.gen; }
+    p.cv.notify_all();
+    SnapWork(p);   // the render thread copies too
+    std::unique_lock<std::mutex> l(p.mu); p.done.wait(l, [&] { return p.busy == 0; });
+}
 void D12ViewSnapshot() {
-    if (!g_snapWanted.load(std::memory_order_relaxed)) return;
+    if (!g_snapWanted.load(std::memory_order_relaxed) || !g_d12Snap) return;
     LARGE_INTEGER t0, t1, f; QueryPerformanceCounter(&t0);
     std::lock_guard<std::mutex> l(g_umu);
     uint64_t bytes = 0;
+    thread_local std::vector<SnapJob> jobs; jobs.clear();
+    const bool inc = g_snapInc != 0; const int threads = g_snapThreads;
     for (auto& b : g_frameUses) {
         const UINT64 end = UseEnd(b); const UINT64 lo = b.lo & ~UINT64(15);
         // Copy again whenever one of the lists submitted NOW bound something in this buffer: the game fills a page
@@ -242,13 +291,27 @@ void D12ViewSnapshot() {
         // right eye, every few seconds.)
         if (end <= lo) continue;
         if (g_d12Test == 10 ? (b.slo == lo && b.send == end && !b.snap.empty()) : (!b.dirty && b.slo == lo && b.send == end && !b.snap.empty())) continue;
-        b.dirty = false; if (!b.snap.empty()) s_resnap++;
-        b.snap.resize(size_t(end - lo)); D12StreamCopy(b.snap.data(), b.cpu + lo, size_t(end - lo)); b.slo = lo; b.send = end; bytes += end - lo;
+        const bool again = !b.snap.empty();
+        b.dirty = false; if (again) s_resnap++;
+        UINT64 from = lo;
+        if (inc && again && lo == b.slo && end >= b.send && b.nlo != ~UINT64(0)) {   // incremental: only the newly bound part onwards
+            from = b.nlo & ~UINT64(15); if (from > b.send) from = b.send; if (from < lo) from = lo;
+            s_snapSavedBytes += from - lo;
+        }
+        b.snap.resize(size_t(end - lo));   // (keeps what was copied before; resize may move it, so pointers are taken after)
+        uint8_t* dst = b.snap.data() + (from - lo); const uint8_t* src = b.cpu + from; size_t n = size_t(end - from);
+        if (threads >= 2) { const size_t piece = 256 * 1024; while (n > piece) { jobs.push_back({dst, src, piece}); dst += piece; src += piece; n -= piece; } }
+        if (n) jobs.push_back({dst, src, n});
+        b.slo = lo; b.send = end; b.nlo = ~UINT64(0); bytes += end - from;
     }
+    s_snapJobs += jobs.size();
+    SnapRun(jobs, threads);
     QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f);
     s_snapUs += uint64_t((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart); s_snapBytes += bytes;
 }
 void D12ViewSnapStats(double* ms, double* kb) { *ms = s_snapUs.exchange(0) / 1000.0; *kb = s_snapBytes.exchange(0) / 1024.0; }
+// 0.10.58: for the stats line - KB not copied again thanks to D12SnapIncremental, and the switches' state.
+void D12ViewSnapExtra(double* savedKb, int* inc, int* threads, int* on) { *savedKb = s_snapSavedBytes.exchange(0) / 1024.0; *inc = g_snapInc; *threads = g_snapThreads; *on = g_d12Snap; }
 uint64_t D12ViewResnaps() { return s_resnap.exchange(0); }
 // The snapshot of `bytes` bytes of the game's constant memory at `cpu` in the frame being presented (nullptr: none).
 const uint8_t* D12ViewSnapOf(const uint8_t* cpu, size_t bytes) {
@@ -260,7 +323,7 @@ void D12ViewOnExecute(void* cl) {
     if (ListUses* lu = UsesOf(cl, false)) {
         std::lock_guard<std::mutex> l0(lu->m); std::lock_guard<std::mutex> l(g_umu);
         for (auto& b : lu->u) { { Range rg; if (!Lookup(b.va, rg) || rg.va != b.va || rg.cpu != b.cpu || rg.size != b.size) continue; }   // the buffer is gone (a list executed again long after it was recorded)
-            bool f = false; for (auto& x : g_frameUses) if (x.va == b.va) { if (b.lo < x.lo) x.lo = b.lo; if (b.hi > x.hi) x.hi = b.hi; x.dirty = true; f = true; break; } if (!f) { g_frameUses.push_back(b); g_frameUses.back().dirty = true; } }
+            bool f = false; for (auto& x : g_frameUses) if (x.va == b.va) { if (b.lo < x.lo) x.lo = b.lo; if (b.hi > x.hi) x.hi = b.hi; if (b.lo < x.nlo) x.nlo = b.lo; x.dirty = true; f = true; break; } if (!f) { g_frameUses.push_back(b); g_frameUses.back().dirty = true; } }
     }
     std::lock_guard<std::mutex> l(g_vmu);
     for (size_t i = 0; i < g_recViews.size(); ++i) if (g_recViews[i].cl == cl) {

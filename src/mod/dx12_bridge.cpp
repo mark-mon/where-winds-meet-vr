@@ -578,6 +578,9 @@ void D12BridgeReport(char* buf, size_t size) {
             LOGI("d12 stereo: %llu right-eye passes (skipped: %llu frame not mirrored completely, %llu no view / origin) | per pass: %.2f ms on the render thread (constants %.2f; wait for the GPU %.2f; summed over the threads: %.2f copy out + %.2f patch and write; copies at submit %.2f ms / %.0f KB per frame, %.1f buffers copied again, %llu views read without a copy; %llu blocks with another camera passed over, view found by scanning %llu times), %.0f KB constants, %.0f rows changed, regions without twin %llu",
                  (unsigned long long)n, (unsigned long long)s_replaySkipReset.exchange(0), (unsigned long long)s_replayNoSetup.exchange(0), s_replayMs / d, s_patchMs / d, s_waitMs / d, s_copyUs.exchange(0) / 1000.0 / d, s_patchUs.exchange(0) / 1000.0 / d, snapMs / d, snapKb / d, D12ViewResnaps() / d, (unsigned long long)s_noSnap.exchange(0), (unsigned long long)s_candOtherCam.exchange(0), (unsigned long long)s_scanFound.exchange(0),
                  s_patchBytes.exchange(0) / d / 1024.0, s_patchRows.exchange(0) / d, (unsigned long long)s_twinMissed.exchange(0));
+        {   double saved = 0; int inc = 0, thr = 0, on = 0; void D12ViewSnapExtra(double*, int*, int*, int*); D12ViewSnapExtra(&saved, &inc, &thr, &on);
+            if (n) LOGI("d12 snapshot: D12Snapshot %d, D12SnapIncremental %d, D12SnapThreads %d | copies at submit %.2f ms / %.0f KB per frame, %.0f KB per frame not copied again (incremental)",
+                        on, inc, thr, snapMs / d, snapKb / d, saved / d); }   // 0.10.58
         s_replayMs = s_patchMs = s_waitMs = s_writeMs = 0;
         char sr[700]; void StereoD12Report(char*, size_t); StereoD12Report(sr, sizeof(sr)); LOGI("%s", sr);
     }

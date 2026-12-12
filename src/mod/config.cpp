@@ -334,6 +334,8 @@ bool LoadConfigPath(const std::wstring& path, bool createDefault) {
         else if (EqNoCase(key, "TitleFlat")) { extern int g_titleFlat; g_titleFlat = iv; }
         else if (EqNoCase(key, "D12SkipShadows")) { extern int g_skipShadows; g_skipShadows = iv; }
         else if (EqNoCase(key, "D12Snapshot")) { extern int g_d12Snap; g_d12Snap = iv; }
+        else if (EqNoCase(key, "D12SnapIncremental")) { extern int g_snapInc; g_snapInc = bv ? 1 : 0; }   // 0.10.58
+        else if (EqNoCase(key, "D12SnapThreads")) { extern int g_snapThreads; g_snapThreads = iv < 0 ? 0 : (iv > 8 ? 8 : iv); }   // 0.10.58
         else if (EqNoCase(key, "D12CopyLog")) { extern int g_copyLog; g_copyLog = iv; }
         else if (EqNoCase(key, "D12PatchThreads")) { extern int g_patchThreads; g_patchThreads = iv; }
         else if (EqNoCase(key, "StereoUvGroups")) { extern int g_uvGroups; g_uvGroups = iv; }

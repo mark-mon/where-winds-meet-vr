@@ -1423,3 +1423,21 @@ readings for 3 s, and the window has the eye shape) g_loadDone is set and, for t
 returns at once (no UI-cover measurement), LoadingHoldsWindow never holds the window, and no flat picture is cropped to its
 16:9 band. Log line: "loading screen: first load over - the loading flow is off for the rest of this session". Later loads
 (fast travel) look as in 0.10.51. LoadingDetectInPlay = 1 keeps the whole flow on all session (PR #3 behaviour).
+
+## 0.10.58 (2026-12-12): constant-copy test switches (25 fps with an idle GPU)
+User (0.10.57 log 07:06-07:12): 25 fps with GPU ~50 % and CPU ~25 %. The log: "frame time on the render thread 42 ms =
+31 game + 3.5 mod's Present + 7.5 system Present", and in "game" 26.7 ms per frame of "copies at submit" (D12Snapshot):
+~20 MB per frame copied out of the game's upload memory (write-combined, ~0.8 GB/s even with streaming loads on the
+user's CPU) on the render thread before each ExecuteCommandLists - while the lists bind only ~7.6 MB per frame. FPS
+followed the copy time: ~26 ms -> 23-24 fps, ~18 ms -> 30, ~14 ms -> 34; the amount depends on the scene (95-205 buffers
+copied again per frame). Three live switches (Tests page, config / live.txt), all default to the old behaviour:
+- `D12Snapshot` is now read at every submit (was only at swap-chain creation): 0 = the right eye copies out at Present on
+  the patch threads, as before 0.10.19 (risk: the game may already be reusing that memory -> right-eye flashes).
+- `D12SnapIncremental` 1: a buffer bound again by a later submit of the frame is copied again only from the lowest newly
+  bound offset (BufUse.nlo) to the end, not from its lowest bound offset. Rule: the game fills its constant pages front to
+  back, so what was before the new binds was already written when the earlier copy was taken. Host test (20000 random
+  frames): equal to a full copy for every bound byte.
+- `D12SnapThreads` N >= 2: the copies are cut into 256 KB pieces and done by the render thread + N-1 helper threads
+  (created once, kept; the render thread waits for them, so the copy still finishes before the lists are submitted).
+New log line every 5 s: "d12 snapshot: D12Snapshot 1, D12SnapIncremental 1, D12SnapThreads 4 | copies at submit X ms /
+Y KB per frame, Z KB per frame not copied again". Not yet tried on the user's PC.

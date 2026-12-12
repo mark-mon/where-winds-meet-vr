@@ -65,7 +65,7 @@ int g_menuShots = 0;   // 1 = requested, 2 = running (Debug page: pictures of al
 extern int g_camPosField, g_fixCamPos, g_patchPos, g_stereoGroups, g_histSwap, g_relPure, g_skipShadow, g_patchEarly, g_afr;
 extern float g_stereoUnits, g_cullMargin;
 extern int g_matchAspect;
-extern int g_winFill, g_flatRestore, g_afrEyes, g_loadDetectInPlay;   // render_res.cpp, wwm_head.cpp (0.10.52)
+extern int g_winFill, g_flatRestore, g_afrEyes, g_loadDetectInPlay, g_d12Snap, g_snapInc, g_snapThreads;   // render_res.cpp, wwm_head.cpp (0.10.52)
 extern int g_loadKeep, g_loadExitN; extern float g_loadExitCover; extern int g_xrNewOnly, g_loadStartFlat, g_loadAsScreen, g_loadHoldOn, g_loadBand; extern int g_win3d, g_winLean, g_winGameView, g_winInEyes, g_screenInEyes; extern float g_winDist, g_winWidth, g_winRes;   // wwm_head.cpp, xr_runtime.cpp
 extern int g_d12History; extern int g_camLockFlat; extern int g_flatCombo;
 extern std::atomic<bool> g_dumpKey;
@@ -321,6 +321,12 @@ void Register() {
     o.AddInt(T, "FastAerDebug", "Stereo rebuild: show rebuilt areas", &g_aerDebug, 0, 2, 1,
         "1 = tint what was filled in: blue = from the eye's own last frame, orange = background\nmirrored in, green / yellow = seam pixels, red = nothing found. 2 = distance map.");
 
+    o.AddInt(T, "D12Snapshot", "Native stereo: copy constants at submit", &g_d12Snap, 0, 1, 1,
+        "1 = the right eye's constants are copied when the game submits its work (safe from reuse, costs render-thread time).\n0 = they are read at Present on several threads (faster; the game may already be reusing that memory).");
+    o.AddInt(T, "D12SnapIncremental", "  copy only the newly used part", &g_snapInc, 0, 1, 1,
+        "1 = when a buffer is used again later in the frame, only the part from the new use onwards is copied again.\n0 = the whole buffer is copied again (as before). Test: watch for single-frame flashes in the right eye.");
+    o.AddInt(T, "D12SnapThreads", "  copy on this many threads", &g_snapThreads, 0, 8, 1,
+        "0 or 1 = the render thread copies alone (as before). 2-8 = the copies are split over that many threads.");
     o.AddInt(T, "XrNewFramesOnly", "Send only new frames to the headset", &g_xrNewOnly, 0, 1, 1,
         "1 = a frame goes to the headset only when the game has drawn a new one: the Virtual Desktop\noverlay shows the game's real frame rate. 0 = every headset refresh (the overlay shows ~90).");
     o.AddInt(T, "LoadingAsScreen", "Loading screens on a 16:9 screen", &g_loadAsScreen, 0, 1, 1,
