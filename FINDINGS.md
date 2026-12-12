@@ -1391,3 +1391,15 @@ game submitted to, 300 ms, WaitIdle again, one log line, then the process goes. 
 D3D11 objects (bridge device, XR shared sets) are left to the D3D11 runtime, which defers destruction itself.
 Not tested on the test PC yet; a pass there proves the guard and the exit run, not that the bluescreen is gone (it never
 reproduced on a test PC). The user's VR PC with the same resize stress is the real test.
+
+## 0.10.55 (2026-12-12): portrait scenes are not loading screens
+User (0.10.53, log of 06:36-06:55): "develop your character" (and other portrait-camera menus) cut off top and bottom in
+native stereo, completely black in AER / Stereo Rebuild / Fast AER; the main menu fine. Log: on every opening, the PR #3
+loading detector fired first ("UI covers 100 % of the picture -> flat 16:9 screen (window shape held)") and 0.2 s later the
+portrait rule ("another camera draws the scene (character creator / wardrobe): flat screen"). The detector's state then
+stayed LOADING until the menu closed: the window held 16:9, the flat picture forced and cropped to its 16:9 band
+(LoadingBand); in the alternate-eye modes the forced flat picture is the frame without its UI (the UI is on the HUD texture
+there) and the game draws no scene behind that menu -> black. Fix (xr_runtime.cpp PortraitSceneNow): while
+D12SceneOtherCamera() (CameraLockedFlat) is true the loading state is cancelled, the detector does not run, the frame is not
+forced and not cropped - the 0.10.51 behaviour for these scenes. Loading screens keep the PR's flow. No switch: it restores
+the old behaviour. Not yet tried in the headset.

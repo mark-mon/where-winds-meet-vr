@@ -91,6 +91,16 @@ bool LoadingJustReleased() { const unsigned long long t = g_keepReleasedAt.load(
 int g_loadExitN = 4; float g_loadExitCover = 0.6f;   // QUICKEXIT: config / live LoadingExitReadings, LoadingExitCover (were 10 / 0.5)
 std::atomic<uint64_t> g_coverReadings{0};   // LOADKEEP: UI cover readings taken (any)
 bool g_loadState = false;   // LOADSCREEN: loading state (moved here from the anonymous namespace for LOADKEEP)
+bool D12SceneOtherCamera();   // dx12_scene.cpp: a portrait camera draws the scene (character creator, wardrobe, develop
+                              // your character) - CameraLockedFlat shows it whole on the flat screen
+// 0.10.55: a portrait scene is not a loading screen. Its full-screen UI made the PR #3 detector take it for one (user's log
+// 2026-12-12: "UI covers 100 %" 0.2 s before "another camera draws the scene" on every 'develop your character'): the
+// picture was cropped to 16:9 in native stereo and black in AER / Stereo Rebuild until the menu closed.
+bool PortraitSceneNow() {
+    if (!D12Active() || !D12SceneOtherCamera()) return false;
+    if (g_loadState) { g_loadState = false; g_loadHold = false; LOGI("loading screen: a portrait scene (another camera), not a loading screen -> shown whole, as CameraLockedFlat"); }
+    return true;
+}
 bool LoadingHoldsWindow() {
     if (g_loadAsScreen && g_loadKeep) {
         static ULONGLONG last = 0, from = 0; static bool said = false, seen = false; static uint64_t readsAt = 0;
@@ -675,6 +685,7 @@ bool LoadingFlatNow(ID3D11DeviceContext* ctx, ID3D11Texture2D* ui) {
         }
         if (armedAt && !g_loadState) { LOGI("loading screen: gameplay %.1f s after 3D started -> 3D", double(now - armedAt) / 1000.0); armedAt = 0; }
     }
+    if (PortraitSceneNow()) return false;   // 0.10.55: not a loading screen
     if (LoadingScreenNow(c) && g_loadAsScreen) { s_loadFrames++; return true; }
     // LOADHOLD (LoadingHoldWindow, default off: both hags9 runs with it hung): after a load the flat screen stays until the
     // window and the game's picture have the eye shape (max 5 s)
@@ -1628,7 +1639,8 @@ flatScreen:
     // for a moment (title, menus, flat mode) does the flat image take over. Switching every frame would
     // reallocate the shared textures back and forth between the two sizes.
     const bool d12Stereo = D12Active() && (g_config.activeMode == Config::Native || g_config.activeMode == Config::AER);
-    const bool forced = g_forceFlatFrame; g_forceFlatFrame = false;
+    const bool portrait = PortraitSceneNow();   // 0.10.55: portrait scene = shown whole (CameraLockedFlat), never as a loading screen
+    const bool forced = g_forceFlatFrame && !portrait; g_forceFlatFrame = false;
     if (!forced && (g_config.activeMode == Config::Native || d12Stereo) && GetTickCount64() - g_lastStereoTick.load() < 750) { s_flatHeld++; return; }
     // DX12 native / alternate-eye mode and no 3D picture for this frame (a movie, a screen the game shows from a
     // cached picture): show it on the flat screen, like the title. Until 0.10.20 it went out as one picture for
@@ -1671,7 +1683,7 @@ flatScreen:
                 // LOADBAND2 (JJ 2026-12-12: "fine at the start, then pops out to a larger square window, then crops in to 16:9"): the
                 // frames between the title and the first 3D frame (window already square) went out whole. 2 = every flat
                 // picture taller than 16:9 (only a reshaped 3D window makes one), 1 = forced loading frames only, 0 = off.
-                if ((forced ? g_loadBand >= 1 : (g_loadBand >= 2 && !mono && g_config.activeMode != Config::Flat)) && bd.Height > bd.Width * 9 / 16) { const float band = float(bd.Width) * 9.0f / 16.0f / float(bd.Height); v0 = 0.5f - 0.5f * band; v1 = 0.5f + 0.5f * band; }
+                if (!portrait && (forced ? g_loadBand >= 1 : (g_loadBand >= 2 && !mono && g_config.activeMode != Config::Flat)) && bd.Height > bd.Width * 9 / 16) { const float band = float(bd.Width) * 9.0f / 16.0f / float(bd.Height); v0 = 0.5f - 0.5f * band; v1 = 0.5f + 0.5f * band; }
                 g_meta[slot].v0 = v0; g_meta[slot].v1 = v1;
             }
             g_meta[slot].hud = hasHud;
