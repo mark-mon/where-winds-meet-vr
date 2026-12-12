@@ -93,7 +93,7 @@ bool HeadStereoActive() { return g_config.activeMode == Config::Native && g_ster
 // back to the flat screen unless "StereoReplay = 1" was added by hand. DX12 two-pass native stereo without the 3D screen
 // keeps the head-centre camera as before (its right eye is the replay's offset).
 extern int g_afr, g_win3d;
-int g_afrEyes = 0;   // config / live AfrEyesWithoutReplay (0.10.52, default 0 = 0.10.51: AFR / Stereo Rebuild need StereoReplay = 1)
+int g_afrEyes = 1;   // config / live AfrEyesWithoutReplay (0.10.53: default 1; 0 = 0.10.51: AFR / Stereo Rebuild need StereoReplay = 1, else flat screen)
 bool HeadEyesActive() {
     if (g_config.activeMode != Config::Native) return false;
     if (g_stereoReplay != 0) return true;

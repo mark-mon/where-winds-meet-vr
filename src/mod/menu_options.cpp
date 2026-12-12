@@ -346,7 +346,7 @@ void Register() {
     o.AddInt(T, "FlatWindowRestore", "Flat mode: window back to 16:9", &g_flatRestore, 0, 1, 1,
         "1 = switching to Flat puts the game window back to 16:9 and the game's own size.\n0 = the window keeps the shape it had, as before.");
     o.AddInt(T, "AfrEyesWithoutReplay", "Alternate eye / Stereo Rebuild without StereoReplay", &g_afrEyes, 0, 1, 1,
-        "1 = AFR and Stereo Rebuild pose the camera per eye without \"StereoReplay = 1\" in config.txt.\n0 = as before (without that line they fall back to the flat screen).");
+        "1 = AFR and Stereo Rebuild pose the camera per eye without \"StereoReplay = 1\" in config.txt (default).\n0 = as in 0.10.51 (without that line they fall back to the flat screen).");
 
     // Report a problem (last page): record what the headset shows, with full logging, for a problem report
     static std::wstring modDir = ModDir();

@@ -1355,7 +1355,7 @@ Changed on top of the PR (all switches on the panel's Tests page, config.txt and
 | `ScreenInEyes` | 0 (PR: 1) | 1 = title / menu / flat screen drawn into each eye instead of the quad layer |
 | `WindowFillScreen` | 0 (new) | 1 = a reshaped game window fills the monitor's work-area height and is moved onto it (PR "WINBIG"); always on while `Window3D` is on |
 | `FlatWindowRestore` | 0 (new) | 1 = Flat mode puts the window back to 16:9 and the game's own size (PR "FLAT169") |
-| `AfrEyesWithoutReplay` | 0 (new) | 1 = AFR / Stereo Rebuild pose the camera per eye without `StereoReplay = 1` (PR's `HeadEyesActive`) |
+| `AfrEyesWithoutReplay` | 1 (new; 0 in 0.10.52) | 1 = AFR / Stereo Rebuild pose the camera per eye without `StereoReplay = 1` (PR's `HeadEyesActive`) |
 - Game field-of-view filter (PR "GAMEFOVLATCH": an input counts as the game's own only if it matches none of the last 64
   values the mod set): no switch; it runs only while `Window3D` is on. Without the 3D screen `hk_BuildProj` is
   0.10.51's code.
@@ -1363,5 +1363,5 @@ Changed on top of the PR (all switches on the panel's Tests page, config.txt and
   middle without the screen-in-eyes path; with no band (title, menus) it is the 0.10.51 quad.
 - Found while merging: in 0.10.51, AFR and Stereo Rebuild only get an eye label when config.txt has the old DX11 key
   `StereoReplay = 1`; a fresh config does not, and those modes then fall back to the flat screen. The PR fixes that;
-  here it is `AfrEyesWithoutReplay` (default off) until the user decides.
+  here it is `AfrEyesWithoutReplay`. 0.10.53: default ON - the user: nothing may default to the flat screen in a VR mod.
 - Not done: the PR's code refers to docs/RECON.md and test runs ("hags9c", "hags16" ...) that are not in this repository.
