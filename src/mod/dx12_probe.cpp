@@ -47,6 +47,8 @@ void D12ShadowHookDevice(ID3D12Device* d); void D12ShadowOnSetRT(void* cl, UINT 
 void D12WrapOnExecute(ID3D12CommandQueue* q, void* cl); void D12WrapAfterPresentQueueExecute(ID3D12CommandQueue* q); void D12WrapUpdate(); ID3D12CommandQueue* D12WrapGameQueue(); void D12WrapReport(char* buf, size_t size);   // dx12_bridge.cpp
 void D12ViewOnExecute(void* cl); void D12ViewOnClose(void* cl); void D12ViewOnReset(void* cl); void D12ViewPickFrame(); void CameraInstallLate(); void HeadTrackReport(char* buf, size_t size);
 
+void GpuSafetyNoteQueue(ID3D12CommandQueue* q); extern std::atomic<bool> g_gpuExiting;   // gpu_safety.cpp (0.10.54)
+void GpuSafetyInstall(ID3D12Device* dev);
 namespace {
 
 ID3D12CommandQueue* g_queue = nullptr;          // the queue the game submits its frame on (swap chain's queue, or the wrapper-follow's game queue)
@@ -207,6 +209,8 @@ void HookListVtable(ID3D12CommandList* any) {
 }
 
 void STDMETHODCALLTYPE hk_ECL(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* lists) {
+    GpuSafetyNoteQueue(q);
+    if (g_gpuExiting.load(std::memory_order_relaxed)) { o_ECL(q, n, lists); return; }   // 0.10.54: process exit - the game's lists only
     if (!t_d12Mirror) D12BridgeWaitPending();
     if (n && lists && lists[0] && !g_listHooked.load()) HookListVtable(lists[0]);
     s_ecl++; s_lists += n;
@@ -404,6 +408,7 @@ void D12OnSwapChain(IUnknown* dev, IDXGISwapChain* sc) {
     g_presentQueue = q; q->AddRef();
     if (g_dev) { g_dev->Release(); g_dev = nullptr; }
     q->GetDevice(__uuidof(ID3D12Device), (void**)&g_dev);
+    GpuSafetyInstall(g_dev);   // 0.10.54: 0x139 rule (gpu_safety.cpp), before the mod creates textures
     D12HudHookDevice(g_dev); D12ShadowHookDevice(g_dev); D12HudBackBuffers(sc);
     D3D12_COMMAND_QUEUE_DESC qd = q->GetDesc();
     LOGI("d12: the game runs on Direct3D 12 - swapchain %p on command queue %p (type %d), device %p. The D3D11 scene hooks stay off; frames go to the headset through the bridge (dx12_bridge.cpp).", (void*)sc, (void*)q, (int)qd.Type, (void*)g_dev);

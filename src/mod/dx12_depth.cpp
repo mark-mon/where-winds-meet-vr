@@ -31,6 +31,7 @@ ID3D11Device1* D12BridgeDev1();
 int g_aerWanted = 0;          // Fast AER is the running mode (set every Present by xr_runtime.cpp / dx12_probe.cpp)
 int g_aerDepthTrace = 0;      // config FastAerDepthTrace = N: log the depth candidates of the next N frames
 
+void GpuRetire(IUnknown* obj);   // gpu_safety.cpp (0.10.54): freed 5 s + 30 presents later
 namespace {
 
 template <typename T> void Rel(T*& p) { if (p) { p->Release(); p = nullptr; } }
@@ -81,7 +82,8 @@ struct Set {
     ULONGLONG retiredAt = 0;
 };
 Set* g_set = nullptr; std::vector<Set*> g_retired; bool g_setFailed = false;
-void FreeSet(Set* s) { if (!s) return; for (int i = 0; i < kSlots; ++i) { Rel(s->t11[i]); Rel(s->t12[i]); } Rel(s->buf); delete s; }
+void FreeSet(Set* s) {   // 0.10.54: the D3D12 side through the GPU guard (copies may still be queued)
+    if (!s) return; for (int i = 0; i < kSlots; ++i) { Rel(s->t11[i]); GpuRetire(s->t12[i]); s->t12[i] = nullptr; } GpuRetire(s->buf); s->buf = nullptr; delete s; }
 
 ID3D12Resource* g_chosen = nullptr; D3D12_RESOURCE_DESC g_chosenDesc{}; unsigned g_chosenDraws = 0; int g_chosenMiss = 0;
 uint64_t g_frame = 0;
@@ -178,7 +180,7 @@ void D12DepthPick(ID3D12Device* d12) {
     Cand cands[16];
     { std::lock_guard<std::mutex> l(g_candMu); memcpy(cands, g_cand, sizeof(cands)); memset(g_cand, 0, sizeof(g_cand)); }
     if (!g_aerWanted || !d12) {
-        if (g_chosen) { Rel(g_chosen); g_chosenDraws = 0; }
+        if (g_chosen) { GpuRetire(g_chosen); g_chosen = nullptr; g_chosenDraws = 0; }   // 0.10.54: may be the last reference to the game's depth
         return;
     }
     s_frames++;
@@ -205,12 +207,12 @@ void D12DepthPick(ID3D12Device* d12) {
         }
     }
     if (best.r && best.r != g_chosen && (!g_chosen || !chosenSeen || best.draws > g_chosenDraws * 3 / 2)) {
-        Rel(g_chosen);
+        GpuRetire(g_chosen); g_chosen = nullptr;   // 0.10.54: a copy from it may still be queued
         g_chosen = best.r; g_chosen->AddRef(); g_chosenDesc = g_chosen->GetDesc(); g_chosenMiss = 0;
         LOGI("fast aer: scene depth %p %llux%u format %d, %u samples (%u draws a frame)", (void*)best.r, (unsigned long long)best.w, best.h, (int)best.fmt, g_chosenDesc.SampleDesc.Count, best.draws);
     }
     if (best.r && best.r == g_chosen) { g_chosenDraws = best.draws; g_chosenMiss = 0; }
-    else if (g_chosen && ++g_chosenMiss > 120) { LOGI("fast aer: the scene depth is gone"); Rel(g_chosen); g_chosenDraws = 0; }
+    else if (g_chosen && ++g_chosenMiss > 120) { LOGI("fast aer: the scene depth is gone"); GpuRetire(g_chosen); g_chosen = nullptr; g_chosenDraws = 0; }
     if (!g_chosen || g_chosenDesc.SampleDesc.Count != 1) return;
     if (!g_set || g_set->w != g_chosenDesc.Width || g_set->h != g_chosenDesc.Height || g_set->fmt != g_chosenDesc.Format) {
         if (g_setFailed && g_set == nullptr && (g_frame % 600) != 0) return;

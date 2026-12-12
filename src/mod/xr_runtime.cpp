@@ -49,6 +49,7 @@
 #include "vrkit_record.h"
 #include "vrkit_pose_replay.h"
 #include <string>
+namespace so6vr { extern std::atomic<bool> g_gpuExiting, g_xrStopped, g_xrAlive; }   // gpu_safety.cpp (0.10.54)
 namespace so6vr { void D12HudTraceArm(); void StallCheck(); std::atomic<long long> g_minPeriod{0}; double XrNativePeriodMs() { return double(g_minPeriod.load()) / 1e6; } }   // stall.cpp
 namespace so6vr {
 std::atomic<uint64_t> s_d12Afr[2];
@@ -1406,6 +1407,7 @@ void SubmitOneFrame() {
 }
 
 DWORD WINAPI XrThreadMain(LPVOID) {
+    struct Alive { Alive() { g_xrAlive = true; } ~Alive() { g_xrAlive = false; g_xrStopped = true; } } alive;   // 0.10.54: the exit wait knows whether to wait
     SetThreadDescription(GetCurrentThread(), L"so6vr XR");
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     if (!LoadLoader() || !CreateInstance()) { LOGE("VR output disabled for this run"); return 0; }
@@ -1422,6 +1424,11 @@ DWORD WINAPI XrThreadMain(LPVOID) {
     }
     bool loggedWaiting = false;
     for (;;) {
+        if (g_gpuExiting.load()) {   // 0.10.54: process exit - end the session so the compositor lets go of the shared textures
+            if (g_session) TearDownSession();
+            LOGI("XR: session ended for the game's exit");
+            return 0;
+        }
         // Find a headset.
         if (g_system == XR_NULL_SYSTEM_ID) {
             int r = TryGetSystem();

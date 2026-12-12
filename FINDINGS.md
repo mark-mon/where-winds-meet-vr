@@ -1365,3 +1365,29 @@ Changed on top of the PR (all switches on the panel's Tests page, config.txt and
   `StereoReplay = 1`; a fresh config does not, and those modes then fall back to the flat screen. The PR fixes that;
   here it is `AfrEyesWithoutReplay`. 0.10.53: default ON - the user: nothing may default to the flat screen in a VR mod.
 - Not done: the PR's code refers to docs/RECON.md and test runs ("hags9c", "hags16" ...) that are not in this repository.
+
+## 0.10.54 (2026-12-12): GPU safety - the 0x139 bluescreen rule (sharedtools\gpu_bluescreens.txt)
+The user's RTX 5090 bugchecked 0x139 after sizing the game window up and down until the VRAM was full (0.10.53, no dump
+collected yet; crash #6 in sharedtools\nvidia_0x139_report\REPORT.md). Same pattern as FF16VR / CDVR / FSPVR: D3D12
+objects released while queued work used them, plus VRAM pressure. Audit of every D3D12 object the mod creates:
+| what | before | 0.10.54 |
+|---|---|---|
+| bridge ring (6 shared back-buffer copies) | released at once on every back-buffer resize, copies still queued | D3D12 side via the guard (5 s + 30 presents) |
+| bridge HUD sets (4 back-buffer-sized shared textures + RTV heap each) | **never released: leaked on every resize** | retired 5 s + 30 presents after replacement, references dropped, then the guard |
+| mirror twins (copies of the game's upload buffers for the right eye) | **never released when the game re-creates its buffers: leak** | via the guard |
+| Fast AER depth sets | released 3 s after replacement (no frame count) | D3D12 side via the guard |
+| scene depth reference (the game's own depth buffer, AddRef'd) | released at once on a change | via the guard (may be the last reference) |
+| per-eye history copies | released at once after 30 frames unused | via the guard |
+| VRS rate images / uploads | kept forever (tiny) | via the guard |
+| Foveated DLSS textures + NGX features | own deferred queue (5 s + 30 evaluates) | unchanged |
+The guard (vrkit\vrkit_gpu_guard, shared module, src/mod/gpu_safety.cpp) is installed on the game's device in
+D12OnSwapChain: every committed / placed / reserved resource, heap and shader-visible descriptor heap created from this DLL
+keeps one extra reference and is freed only 5 s AND 30 presents after the mod dropped it. The explicit GpuRetire calls at the
+release sites are the second layer (they also cover a device the guard is not on: a log line "GPU guard: ... creates on
+device ... covered by the deferred releases only" says when that happens).
+Orderly exit (config `SafeExit`, default 1): hooks on ntdll!RtlExitUserProcess (ExitProcess) and TerminateProcess(self):
+Present / ExecuteCommandLists pass straight through, the XR thread ends its session (max 1 s), WaitIdle on every queue the
+game submitted to, 300 ms, WaitIdle again, one log line, then the process goes. (FSPVR crash #5 was at quit.)
+D3D11 objects (bridge device, XR shared sets) are left to the D3D11 runtime, which defers destruction itself.
+Not tested on the test PC yet; a pass there proves the guard and the exit run, not that the bluescreen is gone (it never
+reproduced on a test PC). The user's VR PC with the same resize stress is the real test.

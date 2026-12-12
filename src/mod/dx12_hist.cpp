@@ -28,6 +28,7 @@ namespace so6vr {
 void D12ExecuteRaw(ID3D12CommandQueue* q, ID3D12CommandList* cl);
 int g_d12History = 1;   // config D12History: 0 off, 1 find the textures and report only (default since 0.10.20), 2 per-eye copies
 
+void GpuRetire(IUnknown* obj);   // gpu_safety.cpp (0.10.54): freed 5 s + 30 presents later
 namespace {
 struct Tr { ID3D12Resource* r; UINT before, after; bool sub; };
 struct ListB { std::mutex m; std::vector<Tr> v; };
@@ -83,7 +84,7 @@ void D12HistFrameEnd(ID3D12Device* dev, bool twoPass) {
         const uint32_t m = r.wmask & 0xFFFu; const bool alt = m == 0x555u || m == 0xAAAu;
         if (r.held && g_frame - r.lastWrite > 30) {   // no longer in use (resize, effect off): let go
             LOGI("d12 history: texture %p (%llux%u format %d) is no longer written: per-eye copies released", (void*)x, (unsigned long long)r.d.Width, r.d.Height, (int)r.d.Format);
-            if (r.L) r.L->Release(); if (r.R) r.R->Release(); r.L = r.R = nullptr; x->Release(); r.held = false; r.haveR = false;
+            GpuRetire(r.L); GpuRetire(r.R); r.L = r.R = nullptr; x->Release(); r.held = false; r.haveR = false;   // 0.10.54: through the GPU guard
         }
         if (!r.held && g_frame - r.lastSeen > 300) { it = g_res.erase(it); continue; }
         if (alt && !r.held && !r.refused && !r.present && dev) {

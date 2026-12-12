@@ -19,6 +19,7 @@ bool D12QueueAndDevice(ID3D12CommandQueue** q, ID3D12Device** dev);
 void D12ExecuteRaw(ID3D12CommandQueue* q, ID3D12CommandList* cl);
 void D12RenderSize(unsigned* w, unsigned* h);
 
+void GpuRetire(IUnknown* obj);   // gpu_safety.cpp (0.10.54): freed 5 s + 30 presents later
 namespace {
 int g_tier = -1; UINT g_tile = 16; bool g_more = false;   // tier (0 none, 1, 2), tile size, 2x4 / 4x2 / 4x4 available
 std::atomic<ID3D12Resource*> g_ready{nullptr};            // the image lists being recorded now should use
@@ -69,8 +70,8 @@ bool Build(ID3D12Device* dev, ID3D12CommandQueue* q, unsigned rw, unsigned rh, i
     g_list->ResourceBarrier(1, &b);
     g_list->Close();
     D12ExecuteRaw(q, g_list);
-    if (ID3D12Resource* old = g_ready.exchange(tex)) g_old.push_back(old);
-    if (g_upload) g_old.push_back(g_upload);
+    if (ID3D12Resource* old = g_ready.exchange(tex)) GpuRetire(old);   // 0.10.54: freed after 5 s + 30 presents (was kept forever)
+    if (g_upload) GpuRetire(g_upload);
     g_upload = buf;
     g_imgRW = rw; g_imgRH = rh; g_imgLevel = level; g_imgInner = inner;
     LOGI("d12 vrs: shading-rate image %ux%u tiles (%u px each) for %ux%u, level %d, full detail in the centre %.0f %% of the picture", w, h, g_tile, rw, rh, level, inner * 100.0f);

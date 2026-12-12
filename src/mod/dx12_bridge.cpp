@@ -52,6 +52,8 @@ bool D12IsGameBackBuffer(ID3D12Resource* r, bool* wrap); void D12WrapNoteOpener(
 int g_d12Wait = 2;   // config D12Wait: when the render thread waits for the right-eye pass: 0 never (unsafe), 1 in Present, 2 at the game's next submit
 int g_d12Snap = 1;   // config D12Snapshot: 1 = copy the constants when the game submits its lists (0 = read them at Present as before)
 int g_patchThreads = -1;   // config D12PatchThreads: -1 = automatic, 1 = only the render thread
+void GpuRetire(IUnknown* obj);   // gpu_safety.cpp (0.10.54): freed 5 s + 30 presents later
+void GpuSafetyCheckDevice(ID3D12Device* d, const char* who);
 namespace {
 
 const int kRing = 6;   // two per frame in two-pass stereo
@@ -100,12 +102,15 @@ bool EnsureDevice(ID3D12Device* d12) {
 
 ID3D11Device1* D12BridgeDev1Impl() { return g_bDev1; }
 void ReleaseRing() {
-    for (int i = 0; i < kRing; ++i) { Rel(g_tex11[i]); Rel(g_tex12[i]); }
+    // 0.10.54: the copies into these textures may still be queued on the game's queue (every resize): the D3D12 side is
+    // freed 5 s + 30 presents later (0x139 rule); the D3D11 side the D3D11 runtime defers itself.
+    for (int i = 0; i < kRing; ++i) { Rel(g_tex11[i]); GpuRetire(g_tex12[i]); g_tex12[i] = nullptr; }
     g_w = g_h = 0;
 }
 
 bool EnsureRing(ID3D12Device* d12, UINT w, UINT h, DXGI_FORMAT fmt) {
     if (g_w == w && g_h == h && g_fmt == fmt && g_tex11[0]) return true;
+    GpuSafetyCheckDevice(d12, "the bridge");   // 0.10.54
     if (g_bCtx) { g_bCtx->ClearState(); g_bCtx->Flush(); }
     ReleaseRing();
     HRESULT hr;
@@ -155,6 +160,11 @@ bool EnsureRing(ID3D12Device* d12, UINT w, UINT h, DXGI_FORMAT fmt) {
 struct HudSet { ID3D12Resource* snap12 = nullptr; ID3D11Texture2D* snap11 = nullptr; ID3D12Resource* scene[2] = {}; ID3D12Resource* hud = nullptr; ID3D11Texture2D* scene11[2] = {}; ID3D11Texture2D* hud11 = nullptr; ID3D11Texture2D* hudSnap = nullptr;
                 ID3D12DescriptorHeap* heap = nullptr; D3D12_CPU_DESCRIPTOR_HANDLE rtv{}; UINT64 w = 0; UINT h = 0; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN, viewFmt = DXGI_FORMAT_UNKNOWN; };
 std::mutex g_hudMu; HudSet* g_hudSet = nullptr; bool g_hudFailed = false;
+// 0.10.54: sets replaced on a resize (four back-buffer-sized textures each). They were kept forever (VRAM leak on every
+// resize: the user ran the card out of memory sizing the window up and down, then bugcheck 0x139). Now they wait 5 s and
+// 30 presents (lists recorded earlier may still run), then every pointer to them is dropped and they go to the GPU guard.
+struct OldSet { HudSet* set; ULONGLONG t; uint64_t present; };
+std::vector<OldSet> g_oldSets; uint64_t g_bridgePresents = 0;
 struct RtvInfo { ID3D12Resource* res; DXGI_FORMAT fmt; UINT64 w; UINT h; };
 std::shared_mutex g_rtvMu; std::unordered_map<SIZE_T, RtvInfo> g_rtvMap;
 std::shared_mutex g_bbMu; std::vector<ID3D12Resource*> g_bbs;
@@ -210,8 +220,34 @@ HudSet* EnsureHudSet(ID3D12Resource* bb, DXGI_FORMAT viewFmt) {
     d12->Release();
     if (!ok) { g_hudFailed = true; LOGE("d12 hud: could not create the HUD layer textures - the UI stays in the eye pictures"); return nullptr; }
     LOGI("d12 hud: scene + UI textures %llux%u, back buffer format %d, UI drawn through view format %d", (unsigned long long)bd.Width, bd.Height, (int)bd.Format, (int)viewFmt);
-    g_hudSet = n;   // (a previous set is not released: lists recorded earlier may still be executed)
+    if (g_hudSet) g_oldSets.push_back({g_hudSet, GetTickCount64(), g_bridgePresents});   // 0.10.54: retired, see SweepHudSets
+    g_hudSet = n;
     return n;
+}
+// Render thread, once per Present (D12BridgeFrame). Locks taken one after the other, never nested.
+void SweepHudSets() {
+    const uint64_t p = ++g_bridgePresents; const ULONGLONG now = GetTickCount64();
+    std::vector<HudSet*> go;
+    {   std::lock_guard<std::mutex> l(g_hudMu);
+        for (size_t i = 0; i < g_oldSets.size();) {
+            if (now - g_oldSets[i].t >= 5000 && p - g_oldSets[i].present >= 30) { go.push_back(g_oldSets[i].set); g_oldSets[i] = g_oldSets.back(); g_oldSets.pop_back(); }
+            else ++i;
+        }
+    }
+    if (go.empty()) return;
+    {   std::lock_guard<std::mutex> l(g_hlMu);
+        for (HudSet* s : go) {
+            for (auto it = g_listSet.begin(); it != g_listSet.end();) { if (it->second.set == s) it = g_listSet.erase(it); else ++it; }
+            if (g_frameSet == s) { g_frameSet = nullptr; g_frameAfr = false; }
+            if (g_afrSnap == s) g_afrSnap = nullptr;
+        }
+    }
+    for (HudSet* s : go) {
+        LOGI("d12 hud: textures %llux%u of an earlier window size released (held 5 s / 30 frames)", (unsigned long long)s->w, s->h);
+        Rel(s->snap11); Rel(s->scene11[0]); Rel(s->scene11[1]); Rel(s->hud11); Rel(s->hudSnap);   // D3D11: the runtime defers
+        GpuRetire(s->snap12); GpuRetire(s->scene[0]); GpuRetire(s->scene[1]); GpuRetire(s->hud); GpuRetire(s->heap);
+        delete s;
+    }
 }
 void HudBarrier(ID3D12GraphicsCommandList* l, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
     D3D12_RESOURCE_BARRIER x{}; x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition.pResource = r; x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
@@ -369,6 +405,7 @@ ID3D11Device1* D12BridgeDev1() { return D12BridgeDev1Impl(); }
 // bridge device (valid until the next call; do not keep references across resizes).
 bool D12BridgeFrame(IDXGISwapChain* sc, ID3D11Device** dev, ID3D11DeviceContext** ctx, ID3D11Texture2D** frame) {
     if (g_failed || !D12Active() || !sc) return false;
+    SweepHudSets();   // 0.10.54
     ID3D12CommandQueue* q = nullptr; ID3D12Device* d12 = nullptr;
     if (!D12QueueAndDevice(&q, &d12)) return false;
     bool ok = false;

@@ -373,6 +373,7 @@ bool LoadConfigPath(const std::wstring& path, bool createDefault) {
         else if (EqNoCase(key, "LoadingBand"))      { extern int g_loadBand; g_loadBand = iv < 0 ? 0 : (iv > 2 ? 2 : iv); }   // LOADSCREEN: square loading picture cropped to 16:9 (1) or whole (0)
         else if (EqNoCase(key, "LoadingCover"))     { extern float g_loadCover; g_loadCover = fv < 0.3f ? 0.3f : (fv > 1.0f ? 1.0f : fv); }
         else if (EqNoCase(key, "XrNewFramesOnly"))  { extern int g_xrNewOnly; g_xrNewOnly = bv ? 1 : 0; }   // VDFPS: headset frames only for new game pictures
+        else if (EqNoCase(key, "SafeExit")) { extern int g_safeExit; g_safeExit = bv ? 1 : 0; }   // 0.10.54: wait for the GPU before the process exits
         else if (EqNoCase(key, "WindowFillScreen")) { extern int g_winFill; g_winFill = bv ? 1 : 0; }   // 0.10.52
         else if (EqNoCase(key, "FlatWindowRestore")) { extern int g_flatRestore; g_flatRestore = bv ? 1 : 0; }   // 0.10.52
         else if (EqNoCase(key, "AfrEyesWithoutReplay")) { extern int g_afrEyes; g_afrEyes = bv ? 1 : 0; }   // 0.10.52

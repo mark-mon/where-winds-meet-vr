@@ -26,6 +26,7 @@ int D12HudNotePso(void* cl, void* p); int D12HudNoteRootSig(void* cl, void* p); 
 int D12HudNoteVb(void* cl, UINT slot, UINT n, const D3D12_VERTEX_BUFFER_VIEW* v); int D12HudNoteIb(void* cl, const D3D12_INDEX_BUFFER_VIEW* v); int D12HudNoteTable(void* cl, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE hnd);   // dx12_bridge.cpp (UI draw trace)
 std::atomic<uint64_t> s_twinStale{0};
 
+void GpuRetire(IUnknown* obj);   // gpu_safety.cpp (0.10.54): freed 5 s + 30 presents later
 namespace {
 
 struct Shadow {
@@ -118,11 +119,15 @@ D3D12_GPU_VIRTUAL_ADDRESS D12Twin(D3D12_GPU_VIRTUAL_ADDRESS va) {
     std::unique_lock<std::shared_mutex> l(g_tmu);
     auto it = std::lower_bound(g_twins.begin(), g_twins.end(), base, [](const Twin& a, UINT64 v) { return a.va < v; });
     if (it != g_twins.end() && it->va == base && it->size == size && it->gameCpu == cpu) { UINT64 r = it->twinVa + (va - base); l.unlock(); t.res->Release(); return r; }   // another thread was faster
-    // stale twins of buffers that are gone (overlapping this one): out of the table; their resources stay alive
-    // (a list recorded earlier may still run on the GPU) - counted, freed never (to do: after a few frames)
-    if (it != g_twins.begin()) { auto pv = it - 1; if (pv->va + pv->size > base) { s_twinStale++; it = g_twins.erase(pv); } }
-    while (it != g_twins.end() && it->va < base + size) { s_twinStale++; it = g_twins.erase(it); }
+    // stale twins of buffers that are gone (overlapping this one): out of the table. A list recorded earlier may still
+    // run on the GPU, so they are not released at once: 0.10.54 hands them to the GPU guard (5 s + 30 presents). Before
+    // 0.10.54 they were never freed - a leak on every resize, when the game re-creates its upload buffers.
+    std::vector<ID3D12Resource*> stale;
+    if (it != g_twins.begin()) { auto pv = it - 1; if (pv->va + pv->size > base) { s_twinStale++; stale.push_back(pv->res); s_twinBytes -= pv->size; it = g_twins.erase(pv); } }
+    while (it != g_twins.end() && it->va < base + size) { s_twinStale++; stale.push_back(it->res); s_twinBytes -= it->size; it = g_twins.erase(it); }
     g_twins.insert(it, t); s_twinBytes += size; g_twinGen.fetch_add(1, std::memory_order_release);
+    l.unlock();
+    for (ID3D12Resource* r : stale) GpuRetire(r);   // outside the lock (lock rule above)
     return t.twinVa + (va - base);
 }
 

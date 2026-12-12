@@ -20,6 +20,9 @@ for f in "$HERE"/src/mod/*.cpp "$HERE"/gen/dxgi_thunks.cpp "$HERE"/vrkit/*.cpp "
     pids+=($!)
   fi
 done
+# vrkit GPU guard: its vtable slot numbers come from the SDK's C declarations, so this one file is compiled as C
+o="$OBJ/vrkit_gpu_guard_vt.obj"; OBJS+=("$o")
+if [ ! -f "$o" ] || [ "$HERE/vrkit/vrkit_gpu_guard_vt.c" -nt "$o" ]; then $L/clang-cl $CF /TC /c /Fo"$o" -- "$HERE/vrkit/vrkit_gpu_guard_vt.c" & pids+=($!); fi
 fail=0; for p in "${pids[@]}"; do wait $p || fail=1; done; [ $fail = 0 ] || { echo BUILD FAILED; exit 1; }
 $L/lld-link $LDFLAGS_WIN /dll /debug /out:"$OUT/dxgi.dll" /pdb:"$OUT/dxgi.pdb" \
   /def:"$HERE/gen/dxgi.def" "${OBJS[@]}" "$OBJ"/mh_*.obj \

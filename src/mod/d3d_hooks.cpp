@@ -28,6 +28,7 @@
 #include "wwm_hud.h"
 #include "wwm_history.h"
 namespace so6vr { void StallNotePresent(); void FrameCapWait(); }   // stall.cpp
+namespace so6vr { void GpuSafetyOnPresent(); extern std::atomic<bool> g_gpuExiting; }   // gpu_safety.cpp (0.10.54)
 namespace so6vr {
 bool D12Active(); void D12OnPresent(IDXGISwapChain* sc); void D12OnSwapChain(IUnknown* dev, IDXGISwapChain* sc); void D12HudForgetBackBuffers(); void D12BridgeWaitPending(); void D12HudBackBuffers(IDXGISwapChain* sc);
  extern std::atomic<bool> g_captureLog; uint64_t XrLatestSeq(); extern HWND g_gameWnd; void StereoAfterPresent(IDXGISwapChain* sc); extern std::atomic<bool> g_dumpKey; }
@@ -269,7 +270,9 @@ struct PresentPhases {
 };
 static PresentPhases g_phases;
 HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) {
+    if (g_gpuExiting.load(std::memory_order_relaxed)) return o_Present(sc, sync, flags);   // 0.10.54: process exit - no more mod work
     bool outer = t_inPresent++ == 0 && !(flags & DXGI_PRESENT_TEST);
+    if (outer) GpuSafetyOnPresent();   // 0.10.54: GPU guard clock (5 s + 30 presents)
     LARGE_INTEGER pt0, pt1, pt2; QueryPerformanceCounter(&pt0);
     if (outer) StallNotePresent();
     if (outer) { OnPresent(sc, sync, flags); StereoOnPresent(sc); XrOnPresent(sc); }
@@ -285,7 +288,9 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) 
 }
 
 HRESULT STDMETHODCALLTYPE hk_Present1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
+    if (g_gpuExiting.load(std::memory_order_relaxed)) return o_Present1(sc, sync, flags, p);   // 0.10.54: process exit - no more mod work
     bool outer = t_inPresent++ == 0 && !(flags & DXGI_PRESENT_TEST);
+    if (outer) GpuSafetyOnPresent();   // 0.10.54: GPU guard clock (5 s + 30 presents)
     LARGE_INTEGER pt0, pt1, pt2; QueryPerformanceCounter(&pt0);
     if (outer) StallNotePresent();
     if (outer) { OnPresent(sc, sync, flags); StereoOnPresent(sc); XrOnPresent(sc); }
